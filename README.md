@@ -8,7 +8,7 @@ This project was forked from [Stephen Crescenti's Haven Lighting Redux](https://
 
 [Features](#features-and-current-scope) · [Installation](#installation-and-configuration) · [Request handling](#polling-and-request-handling) · [Automations](#automations) · [Troubleshooting](#troubleshooting) · [Change history](#ai-assisted-development-since-the-fork) · [Development tests](#development-tests)
 
-**New in 1.0.19** — This update protects credentials in error reports, prevents a token refresh from switching accounts, and keeps light state in sync when an action is cancelled. Existing installations can update through HACS and restart Home Assistant. No configuration changes are required.
+**New in 1.0.20** — Home Assistant shows when Haven requests are on cooldown and offers a redacted diagnostics download. The Color preset dropdown now matches the 32 solid colors in the Haven app and keeps five legacy choices. Existing installations can update through HACS and restart Home Assistant. No configuration changes are required.
 
 ## Features and current scope
 
@@ -19,10 +19,10 @@ The integration discovers the Haven account's **default location** and exposes i
 | Zones and groups | Control zones and groups separately, including targets whose numeric IDs overlap. Individual fixtures outside those zone/group records are not exposed separately. |
 | Power | Turn zones and groups on or off. |
 | Brightness | Home Assistant brightness is mapped to **10 nonzero Haven levels**; zero turns the target off. |
-| RGB color | RGB input selects the nearest of **19 configured Haven color swatches**. Exact RGB white `[255, 255, 255]` selects a white preset instead; see below. The API receives a preset ID, not RGB. |
+| RGB color | RGB input selects an exact verified swatch or exact legacy RGB input when available; otherwise it selects the nearest of **32 verified app swatches**. Exact RGB white `[255, 255, 255]` selects a white preset instead; see below. The API receives a preset ID, not RGB. |
 | White temperature | Selects the nearest configured preset: **2700, 3000, 3500, 3700, 4000, 4400, 4700, or 5000 K**. |
 | Exact white presets | Each zone/group has a **White temperature** dropdown with those eight choices. Selecting one sends its exact Haven color ID and turns the target on. |
-| Exact named colors | Each zone/group has a **Color preset** dropdown with 20 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
+| Exact named colors | Each zone/group has a **Color preset** dropdown with 37 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
 | Native patterns | **All Colors, Warm Colors, and Cool Colors** are recognized in reported inventory. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
 | Inventory changes | New zones/groups appear on later refreshes, including after an initially empty inventory. Missing targets retain their registry entries and become unavailable. |
 | State reporting | Validated snapshots distinguish static colors, white presets, and native patterns, with power and brightness. Unchanged polls avoid redundant Home Assistant state writes. |
@@ -83,24 +83,32 @@ The existing temperature slider remains supported and snaps to the nearest prese
 
 ### Selecting named colors
 
-Use the device's **Color preset** dropdown to select a static color directly. Its names and IDs come from the `settings.colors` response captured during the May 26, 2025 Homey work:
+Use the device's **Color preset** dropdown to select a static color directly. It shows the 32 solid colors in the recovered Haven app palette order, followed by five legacy choices. The current app screenshots match the May 30, 2025 provider definitions. Display order and command ID are different: Orange is the fourth solid tile, but its ID is 39.
 
 | Color | Haven ID | Color | Haven ID |
 | --- | --- | --- | --- |
-| Red | 11 | Green | 21 |
-| Fire | 12 | Sea Foam | 22 |
-| Pumpkin | 13 | Turquoise | 23 |
-| Amber | 14 | Ocean | 24 |
-| Tangerine | 15 | Deep Blue | 25 |
-| Merigold | 16 | Violet | 26 |
-| Sunset | 17 | Purple | 27 |
-| Yellow | 18 | Lavender | 28 |
-| Lime | 19 | Pink | 29 |
-| Light Green | 20 | Hot Pink | 30 |
+| Red | 11 | Aqua | 55 |
+| Fire | 12 | Sky | 45 |
+| Pumpkin | 13 | Water | 46 |
+| Orange | 39 | Light Blue | 48 |
+| Sunset | 17 | Sapphire | 47 |
+| Merigold | 16 | Deep Blue | 25 |
+| Lemon | 40 | Royal Blue | 57 |
+| Yellow | 18 | Orchid | 50 |
+| Lime | 19 | Purple | 27 |
+| Light Green | 20 | Lavender | 28 |
+| Pale Green | 41 | Lilac | 51 |
+| Apple Green | 56 | Pink | 29 |
+| Emerald | 42 | Bubblegum | 52 |
+| Green | 21 | Flamingo | 53 |
+| Sea Foam | 22 | Hot Pink | 30 |
+| Artic | 44 | Deep Pink | 54 |
 
-This is the recovered palette, not a newly downloaded capability list. A newer Haven app can show additional or differently named colors; those labels need their own verified IDs before being added or renamed here. The selector uses the same linked light service, credentials, request budget, and polling as White temperature. Both selectors follow the single current preset: while white is active, Color preset is unknown; while a static color is active, White temperature is unknown.
+Five previously supported options remain available: **Amber** (14), **Tangerine** (15), **Turquoise** (23), **Ocean** (24), and **Violet** (26). Existing named actions retain their IDs. Colors are based on the recovered palette, not on per-device capability discovery.
 
-The recovered `colorDefinitions` also supplies Fire's **`[255, 21, 0]`** and Sunset's **`[255, 120, 0]`** display swatches. Version 1.0.15 uses them in both mapping directions, so Home Assistant can capture and restore these static colors through RGB. Adding them also changes which preset wins for some nearby RGB inputs. Named selection always uses the exact ID. Ocean's name/ID is verified, but its RGB swatch was not present in the recovered definitions; the integration leaves that value unknown. See the scene guidance below.
+A reported solid RGB swatch now matches its exact Haven ID when restored from a Home Assistant scene. Exact legacy RGB inputs still select their original IDs. For an arbitrary RGB value from Home Assistant's color wheel, the integration chooses the closest verified solid swatch by squared RGB distance, with equal distances resolved by app order. This can change the result of non-exact inputs from older releases. For instance, RGB `[255, 95, 0]` now snaps to Orange (39). An exact RGB white request still goes through the white preset path instead.
+
+The selector uses the same linked light service, credentials, request budget, and polling as White temperature. Both selectors follow the single current preset: while white is active, Color preset is unknown; while a static color is active, White temperature is unknown. Ocean remains selectable by name, but no verified RGB swatch was available for it; see the scene guidance below.
 
 ### Native patterns
 
@@ -203,7 +211,7 @@ Color- and temperature-only turn-on actions explicitly request power on, even if
 
 ### Scenes and the missing Ocean swatch
 
-New light-only scene snapshots restore Fire and Sunset through their verified RGB swatches. Ocean has no verified RGB value, so a new light-only snapshot containing `color_mode: rgb` with a null `rgb_color` cannot be reproduced by Home Assistant. Previously saved Ocean scenes using the legacy `effect: Ocean` attribute still work.
+New light-only scene snapshots restore captured solid presets through their exact RGB swatches. Ocean has no verified RGB value, so a new light-only snapshot containing `color_mode: rgb` with a null `rgb_color` cannot be reproduced by Home Assistant. Previously saved Ocean scenes using the legacy `effect: Ocean` attribute still work.
 
 For Ocean, use an explicit named-color automation, or a scene that selects the color and separately specifies light power/brightness without color attributes:
 
@@ -258,7 +266,7 @@ logger:
 Version 1.0.13 adds an action trace to the HTTP-attempt records introduced in 1.0.8 and extended in 1.0.12. Example format, with illustrative values:
 
 ```text
-Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.19 response_bytes=0 trace=012345abcdef
+Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.20 response_bytes=0 trace=012345abcdef
 ```
 
 Each record represents an actual HTTP transport attempt and includes its method, fixed endpoint-family label, status or transport-failure marker, elapsed time, imported integration version, response byte count, and trace. Timing excludes waiting for serialization or pacing. The byte count describes the already-read body after any HTTP content decoding; `unavailable` means no response was returned. These records omit credentials, tokens, headers, body contents, target IDs, and query values. A locally rejected cooldown call produces no HTTP-attempt record. A transport failure does not establish that the request reached Haven. `trace=-` means the request occurred outside a traced entity action or poll, such as initial authentication.
@@ -278,11 +286,11 @@ The same opt-in DEBUG setting also enables these records:
 
 Action traces propagate into executor work, linking SetColor and On to the same action. Target, context, and parent references use a random process-local keyed hash; the new records contain no raw account, entity, device, context, or user IDs. A boolean records whether a user context exists. These links can help compare manual actions and automation chains, but do not by themselves identify a particular automation or prove a loop. They change after restart. Existing Home Assistant/framework messages and other integrations may contain identifying information; review the complete log before sharing it.
 
-After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.19` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
+After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.20` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
 
 ### Manual color and temperature check
 
-1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.19`. Record the actual Home Assistant version and Haven device/controller model.
+1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.20`. Record the actual Home Assistant version and Haven device/controller model.
 2. Enable debug logging. For this check, start with the light on so a default brightness profile does not change the command sequence. Use **Color preset → Fire** and expect `set_color(12)` followed by `turn_on`. Then use **White temperature → 2700 K** and expect `set_color(1)` followed by `turn_on`. Check the physical light for both changes and compare Home Assistant's active preset/mode after reconciliation.
 3. Select **4400 K** and **5000 K** separately and expect IDs 6 and 8. Change only brightness and verify temperature mode is preserved. With the existing temperature slider or a service action, try **3200 K** and expect **3000 K**.
 4. Make a short series of rapid temperature changes, ending on **2700 K**. Stop interacting and let outstanding actions and a successful inventory refresh finish. Note whether the marker moves during command completion or only after the poll. This release still executes intermediate selections.
@@ -296,7 +304,7 @@ For an unresolved problem, [open an issue](https://github.com/pinskig/hass-haven
 
 ## AI-assisted development since the fork
 
-Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.19, including earlier approaches that later releases replaced.
+Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.20, including earlier approaches that later releases replaced.
 
 The upstream **1.0.5** baseline already supplied zone/group controls, brightness and color mappings, named-color commands through HA's effect argument, token renewal, HACS installation, the 2025 API rewrite, staging endpoints, and session device-ID generation. Those are credited to the original and Redux projects. Part 3's changes are detailed below. Dates use **America/New_York** time; versions 1.0.6–1.0.13 all landed on October 31 locally, although GitHub's UTC dates cross into November 1.
 
@@ -450,6 +458,11 @@ The upstream `InformationSummaryWithAllZonesGroup` endpoint is a promising way t
 - Avoided repeated saves of unchanged request budgets while retaining new cooldowns and changes that arrive during a save.
 - Extended ownership checks to both preset selectors. A conflict discovered after setup no longer blocks unrelated targets or interrupts working lights.
 - Documented and tested how Home Assistant default brightness profiles affect white and named color selections.
+
+### December 20, 2026 — Version 1.0.20
+
+- Added the local Haven cooldown indicator and redacted Home Assistant diagnostics for running version, last successful inventory read, latest categorized error, and next eligible request. These read local state only; no provider traffic, polling, or schedules change.
+- Added all 32 verified solid colors in Haven app order, with exact RGB/scene restoration and nearest-swatch mapping for other RGB values. The five legacy color choices and white preset behavior remain available. Native patterns are unchanged and are not enabled for writes.
 
 ## Development tests
 

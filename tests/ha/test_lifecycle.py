@@ -126,7 +126,7 @@ async def test_color_only_turn_on_explicitly_powers_an_off_light(
     assert "/Commands/On" in commands
     assert "/Commands/SetColor" in commands
     assert hass.states.get(entity_id).state == "on"
-    assert hass.states.get(entity_id).attributes["rgb_color"] == (0, 0, 255)
+    assert hass.states.get(entity_id).attributes["rgb_color"] == (33, 96, 255)
 
 
 @pytest.mark.parametrize(

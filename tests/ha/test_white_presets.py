@@ -231,7 +231,7 @@ async def test_rejected_white_selection_preserves_state_and_shared_request_gate(
         ("POST", "/Commands/SetColor"),
     ]
     assert hass.states.get(select_for(hass)).state == "unknown"
-    assert hass.states.get(entity_for(hass)).attributes["rgb_color"] == (0, 0, 255)
+    assert hass.states.get(entity_for(hass)).attributes["rgb_color"] == (33, 96, 255)
     if status == 429:
         assert real_loaded_entry.gate.rate_limit_remaining == 3600
         with pytest.raises(HomeAssistantError):
