@@ -10,9 +10,11 @@ from typing import Any, ClassVar
 from ..colors import HAVEN_KELVIN_MAP, LEGACY_EFFECT_COLOR_IDS, PATTERN_BY_ID
 from ..credentials import Credentials
 from ..exceptions import ApiError
-from ..models import LightState, LocationData, TargetKey
+from ..models import ControllerHealth, LightState, LocationData, TargetKey
 from ..parsing import parse_boolean, parse_integer, parse_name, parse_target_state
-from ..summary_inventory import SUMMARY_ENDPOINT, SummaryLocationMismatch, parse_inventory_summary
+from ..summary_inventory import (
+    SUMMARY_ENDPOINT, SummaryLocationMismatch, parse_controller_health, parse_inventory_summary,
+)
 from .light import Light
 
 
@@ -47,6 +49,8 @@ class Location:
         self._state_lock = threading.RLock()
         self._refresh_generation = 0
         self._last_refresh_error: Exception | None = None
+        self._last_controller_health: ControllerHealth | None = None
+        self._health_from_latest_inventory = False
         self._summary_eligible = True
         self._verified_summary_keys: frozenset[TargetKey] | None = None
 
@@ -74,6 +78,12 @@ class Location:
         """Copy immutable states without acquiring the network/operation lock."""
         with self._state_lock:
             return {key: light.state for key, light in self._lights.items()}
+
+    @property
+    def controller_health(self) -> tuple[ControllerHealth | None, bool]:
+        """Return the last valid observation and whether its refresh succeeded."""
+        with self._state_lock:
+            return self._last_controller_health, self._health_from_latest_inventory
 
     @classmethod
     def discover(cls, credentials: Credentials) -> dict[int, Location]:
@@ -178,7 +188,7 @@ class Location:
                 return
 
             try:
-                staged, location_name = self._read_inventory()
+                staged, location_name, health_is_latest = self._read_inventory()
 
                 # All parsing completed before the first live object changes.
                 # Keys cannot collide across endpoint kinds, and old snapshots
@@ -201,17 +211,22 @@ class Location:
                     self._real_location_name = location_name
                     self._last_refresh = time.monotonic()
                     self._last_refresh_error = None
+                    self._health_from_latest_inventory = health_is_latest
             except (KeyError, TypeError, ValueError) as error:
                 api_error = ApiError(f"Invalid Haven location data: {error}")
                 self._last_refresh_error = api_error
+                with self._state_lock:
+                    self._health_from_latest_inventory = False
                 raise api_error from error
             except Exception as error:
                 self._last_refresh_error = error
+                with self._state_lock:
+                    self._health_from_latest_inventory = False
                 raise
             finally:
                 self._refresh_generation += 1
 
-    def _read_inventory(self) -> tuple[dict[TargetKey, LightState], str | None]:
+    def _read_inventory(self) -> tuple[dict[TargetKey, LightState], str | None, bool]:
         """Prefer one request, with a negative capability cache per location."""
         if self._summary_eligible:
             try:
@@ -226,6 +241,13 @@ class Location:
                 self._summary_eligible = False
                 _LOGGER.debug("Haven inventory summary route unsupported; using legacy reads")
             else:
+                health = parse_controller_health(response, self._location_id)
+                with self._state_lock:
+                    if health is not None:
+                        self._last_controller_health = health
+                    # It is not part of a validated refresh until inventory
+                    # compatibility is accepted and state publication succeeds.
+                    self._health_from_latest_inventory = False
                 try:
                     summary, name = parse_inventory_summary(response, self._location_id)
                 except SummaryLocationMismatch:
@@ -235,7 +257,7 @@ class Location:
                     _LOGGER.debug("Haven inventory summary schema incompatible; using legacy reads")
                 else:
                     if summary.keys() == self._verified_summary_keys:
-                        return summary, name or self._real_location_name
+                        return summary, name or self._real_location_name, health is not None
                     # An apparently valid summary can still omit an entire
                     # kind of target. Check exact typed identity parity on
                     # the first summary or a topology change. Publish the
@@ -246,8 +268,9 @@ class Location:
                     else:
                         self._summary_eligible = False
                         _LOGGER.debug("Haven inventory summary omitted or added targets; using legacy reads")
-                    return legacy, legacy_name
-        return self._read_legacy_inventory()
+                    return legacy, legacy_name, self._summary_eligible and health is not None
+        legacy, legacy_name = self._read_legacy_inventory()
+        return legacy, legacy_name, False
 
     def _read_legacy_inventory(self) -> tuple[dict[TargetKey, LightState], str | None]:
         """Retain the original pair of validated inventory reads."""

@@ -4,11 +4,11 @@ A Home Assistant integration for Haven Lighting cloud-connected landscape lighti
 
 This project was forked from [Stephen Crescenti's Haven Lighting Redux](https://github.com/screscenti/hass-haven-lighting-redux) on **April 19, 2026**. Redux supplied the 2025 Haven API rewrite and built on [Mickey Schwab's original integration](https://github.com/mickeyschwab/haven-hass). Part 3 builds on that foundation with shared polling, account-wide request protection, safer state and device handling, and automated regression coverage. The [development history](#ai-assisted-development-since-the-fork) records the changes made since the fork.
 
-**Current integration version: 1.0.22** · **Home Assistant: 2024.1.0 or later** · **Installation: HACS custom repository**
+**Current integration version: 1.0.23** · **Home Assistant: 2024.1.0 or later** · **Installation: HACS custom repository**
 
 [Features](#features-and-current-scope) · [Installation](#installation-and-configuration) · [Request handling](#polling-and-request-handling) · [Automations](#automations) · [Troubleshooting](#troubleshooting) · [Change history](#ai-assisted-development-since-the-fork) · [Development tests](#development-tests)
 
-**New in 1.0.22** — Fixes startup on Home Assistant installations that store composite identifiers for other devices. Haven still checks exact ownership and preserves existing registry entries. No registry cleanup or configuration changes are required.
+**New in 1.0.23** — The Haven cooldown entity and diagnostic download show provider-reported controller totals, connected counts, and synced counts with the observation time, when available. No extra provider requests or configuration changes are required.
 
 ## Features and current scope
 
@@ -50,7 +50,7 @@ Setup prevents duplicate active entries for the same normalized email address. I
 
 ### Updating an existing installation
 
-Download or redownload the latest repository version in HACS, then restart Home Assistant. The current manifest version is **1.0.22**. A full Home Assistant restart loads the downloaded Python code; reloading the integration alone does not establish that the running code has changed.
+Download or redownload the latest repository version in HACS, then restart Home Assistant. The current manifest version is **1.0.23**. A full Home Assistant restart loads the downloaded Python code; reloading the integration alone does not establish that the running code has changed.
 
 The registry migration introduced in 1.0.7 gives targets identifiers that distinguish their account, location, and zone/group type. When a legacy target's identity can be established, migration preserves its entity ID, device ID, custom names, and area assignments. Existing automations retain their references for successfully migrated targets. Migration also handles a legacy target that first reappears after setup.
 
@@ -259,6 +259,10 @@ The **Haven cooldown** diagnostic binary sensor shows whether the local integrat
 
 The sensor attributes and the entry’s **Download diagnostics** report show the running version, the latest successful inventory read across loaded locations, the last categorized error, and the next eligible provider request when on cooldown. Inventory and error history describe this loaded runtime, not previous restarts. A cooldown ending means requests are eligible, not that Haven has recovered or that a command was sent. No credentials, device IDs, or raw error text are included.
 
+### Controller health counts
+
+The Haven cooldown entity's attributes and the redacted diagnostics download show one `controller_health` item per loaded location. It includes only the total, connected and synced counts reported by that location's inventory summary. The counts do not confirm individual light or controller behavior. `latest_inventory_read` includes a time-stamped observation from the latest compatible refresh; it is not a live connection indicator. If the integration switches to legacy requests, the latest field is empty and only a time-stamped `last_observed` sample is shown if one was captured. Invalid or missing counts are not replaced with zero. Observations are not persisted across integration reloads.
+
 ### Request diagnostics
 
 Enable debug logging for `custom_components.haven` in Home Assistant. If configuring logging in YAML, merge this into the existing `logger` configuration:
@@ -272,7 +276,7 @@ logger:
 Version 1.0.13 adds an action trace to the HTTP-attempt records introduced in 1.0.8 and extended in 1.0.12. Example format, with illustrative values:
 
 ```text
-Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.22 response_bytes=0 trace=012345abcdef
+Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.23 response_bytes=0 trace=012345abcdef
 ```
 
 Each record represents an actual HTTP transport attempt and includes its method, fixed endpoint-family label, status or transport-failure marker, elapsed time, imported integration version, response byte count, and trace. Timing excludes waiting for serialization or pacing. The byte count describes the already-read body after any HTTP content decoding; `unavailable` means no response was returned. These records omit credentials, tokens, headers, body contents, target IDs, and query values. A locally rejected cooldown call produces no HTTP-attempt record. A transport failure does not establish that the request reached Haven. `trace=-` means the request occurred outside a traced entity action or poll, such as initial authentication.
@@ -292,11 +296,11 @@ The same opt-in DEBUG setting also enables these records:
 
 Action traces propagate into executor work, linking SetColor and On to the same action. Target, context, and parent references use a random process-local keyed hash; the new records contain no raw account, entity, device, context, or user IDs. A boolean records whether a user context exists. These links can help compare manual actions and automation chains, but do not by themselves identify a particular automation or prove a loop. They change after restart. Existing Home Assistant/framework messages and other integrations may contain identifying information; review the complete log before sharing it.
 
-After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.22` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
+After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.23` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
 
 ### Manual color and temperature check
 
-1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.22`. Record the actual Home Assistant version and Haven device/controller model.
+1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.23`. Record the actual Home Assistant version and Haven device/controller model.
 2. Enable debug logging. For this check, start with the light on so a default brightness profile does not change the command sequence. Use **Color preset → Fire** and expect `set_color(12)` followed by `turn_on`. Then use **White temperature → 2700 K** and expect `set_color(1)` followed by `turn_on`. Check the physical light for both changes and compare Home Assistant's active preset/mode after reconciliation.
 3. Select **4400 K** and **5000 K** separately and expect IDs 6 and 8. Change only brightness and verify temperature mode is preserved. With the existing temperature slider or a service action, try **3200 K** and expect **3000 K**.
 4. Make a short series of rapid temperature changes, ending on **2700 K**. Stop interacting and let outstanding actions and a successful inventory refresh finish. Note whether the marker moves during command completion or only after the poll. This release still executes intermediate selections.
@@ -310,7 +314,7 @@ For an unresolved problem, [open an issue](https://github.com/pinskig/hass-haven
 
 ## AI-assisted development since the fork
 
-Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.22, including earlier approaches that later releases replaced.
+Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.23, including earlier approaches that later releases replaced.
 
 The upstream **1.0.5** baseline already supplied zone/group controls, brightness and color mappings, named-color commands through HA's effect argument, token renewal, HACS installation, the 2025 API rewrite, staging endpoints, and session device-ID generation. Those are credited to the original and Redux projects. Part 3's changes are detailed below. Dates use **America/New_York** time; versions 1.0.6–1.0.13 all landed on October 31 locally, although GitHub's UTC dates cross into November 1.
 
@@ -478,6 +482,10 @@ The upstream `InformationSummaryWithAllZonesGroup` endpoint is a promising way t
 ### December 20, 2026 — Version 1.0.22
 
 - During startup and legacy migration, recognize only two-part Haven identifiers. Ignore composite and malformed identifiers without changing them or treating them as Haven devices. Preserve existing canonical controller and light registrations and ownership checks.
+
+### December 20, 2026 — Version 1.0.23
+
+- Expose provider-reported controller health in local diagnostics with a timestamp. Keep historical observations separate when live inventory uses the legacy endpoints. No extra requests, polling changes, or new write controls.
 
 ## Development tests
 

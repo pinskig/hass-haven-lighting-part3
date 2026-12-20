@@ -9,7 +9,7 @@ from test_api_limits import OfflineHavenTest, group, response, zone
 from havenlighting.devices.location import Location
 from havenlighting.exceptions import ApiError
 from havenlighting.models import TargetKey
-from havenlighting.summary_inventory import SUMMARY_ENDPOINT
+from havenlighting.summary_inventory import SUMMARY_ENDPOINT, parse_controller_health
 
 
 def summary():
@@ -203,3 +203,19 @@ class SummaryInventoryTests(OfflineHavenTest):
         self.assertEqual(self.request.call_count, 8)
         self.assertEqual(sum(SUMMARY_ENDPOINT in call.args[1]
                              for call in self.request.call_args_list), 2)
+
+    def test_controller_counts_require_matching_location_and_nonnegative_consistent_integers(self):
+        data = {
+            **summary(), "controllersCount": 3, "controllersConnectedCount": 1,
+            "controllersSyncedCount": 3,
+        }
+        valid = parse_controller_health(data, 12345)
+        self.assertEqual((valid.total, valid.connected, valid.synced), (3, 1, 3))
+        for update in (
+            {"controllersCount": True}, {"controllersConnectedCount": "1"},
+            {"controllersSyncedCount": -1}, {"controllersConnectedCount": 4},
+            {"controllersSyncedCount": 4}, {"locationId": 999},
+            {"success": False}, {"controllersSyncedCount": None},
+        ):
+            with self.subTest(update=update):
+                self.assertIsNone(parse_controller_health({**data, **update}, 12345))

@@ -1,6 +1,7 @@
 """Validated immutable identities and state published by the Haven client."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, Optional
 
 
@@ -61,3 +62,13 @@ class LocationData:
     location_id: int
     name: str
     owner_name: Optional[str] = None
+
+
+@dataclass(frozen=True, slots=True)
+class ControllerHealth:
+    """Counts observed in a location's provider summary, not physical status."""
+
+    total: int
+    connected: int
+    synced: int
+    observed_at: datetime

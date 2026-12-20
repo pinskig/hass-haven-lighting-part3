@@ -59,6 +59,7 @@ class FakeHavenAPI:
         self.groups = []
         self.calls = []
         self.error = None
+        self.controller_counts = None
 
     @staticmethod
     def zone(identifier, name, *, is_on=False, brightness=5, color=1):
@@ -106,7 +107,8 @@ class FakeHavenAPI:
                         "patternSpeed": zone.get("patternSpeed"),
                     })
             return {"locationId": LOCATION_ID, "name": "Test location",
-                    "lights": [], "zones": zones, "groups": deepcopy(self.groups)}
+                    "lights": [], "zones": zones, "groups": deepcopy(self.groups),
+                    **(self.controller_counts or {})}
         if method == "GET" and path.startswith("/LightAndZones/OrderedList/"):
             return deepcopy(self.zones)
         if method == "GET" and path.startswith("/Group/AllGroupsByLocation/"):
