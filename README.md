@@ -120,7 +120,7 @@ Use the Haven app to select or configure native patterns for now. Part 3 reports
 
 ### Shared updates
 
-One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every five minutes**. A healthy refresh makes **two GET requests**, retrieving the zone list and group list (about **24 background requests per hour** per coordinator). Overlapping refreshes share the result instead of independently polling for every entity.
+One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every five minutes**. A healthy refresh makes **one GET request** for compatible locations (about **12 background requests per hour** per coordinator). Legacy inventory uses two GETs (about **24 per hour**). Overlapping refreshes share the result instead of independently polling for every entity.
 
 Successful commands update the addressed target's cached state and request a shared refresh after a **five-second debounce window**. That refresh lets related zones and groups catch up with the server. Network delays and provider cooldowns can extend the wait. Polling continues while lights are off or the inventory is empty. Changes made outside Home Assistant may take about five minutes to show up. Authentication, discovery, commands, and post-command refreshes add traffic beyond the normal background polling.
 
@@ -285,7 +285,7 @@ The same opt-in DEBUG setting also enables these records:
 | `Haven action: phase=received` | Entity-level requested mode, Kelvin/RGB/brightness/named color, mapped command list, running HA and integration versions, and anonymous context/parent links. Named aliases use `mode=color_preset`; old `effect: off` uses `mode=legacy_color_reset`. |
 | `Haven action: phase=started` | Coordinator execution begins; `queue_wait` measures only the wait since entity-level receipt, not an earlier HA semaphore wait. |
 | `Haven action: phase=accepted` / `error` | Before/after cached state, elapsed time, and `source=optimistic`; errors include HTTP status when available and whether cooldown blocked HTTP locally. |
-| `Haven poll` / `Haven poll state` | A separate trace links the two inventory GETs to their reported state, including mode, preset ID, Kelvin, and `color_preset`, with `source=inventory`. Only native patterns populate the diagnostic `effect` field. |
+| `Haven poll` / `Haven poll state` | A separate trace links the summary GET (or legacy inventory GETs) to their reported state, including mode, preset ID, Kelvin, and `color_preset`, with `source=inventory`. Only native patterns populate the diagnostic `effect` field. |
 | `Haven color configuration` | The entity's configured supported modes and white presets, explicitly labeled `capability_source=inherited_presets`. |
 
 Action traces propagate into executor work, linking SetColor and On to the same action. Target, context, and parent references use a random process-local keyed hash; the new records contain no raw account, entity, device, context, or user IDs. A boolean records whether a user context exists. These links can help compare manual actions and automation chains, but do not by themselves identify a particular automation or prove a loop. They change after restart. Existing Home Assistant/framework messages and other integrations may contain identifying information; review the complete log before sharing it.
