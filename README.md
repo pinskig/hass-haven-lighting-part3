@@ -23,7 +23,7 @@ The integration discovers the Haven account's **default location** and exposes i
 | White temperature | Selects the nearest configured preset: **2700, 3000, 3500, 3700, 4000, 4400, 4700, or 5000 K**. |
 | Exact white presets | Each zone/group has a **White temperature** dropdown with those eight choices. Selecting one sends its exact Haven color ID and turns the target on. |
 | Exact named colors | Each zone/group has a **Color preset** dropdown with 37 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
-| Native patterns | **All Colors, Warm Colors, and Cool Colors** are recognized in reported inventory. Positive rate values already reported by inventory are available read-only. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
+| Native patterns | **All Colors, Warm Colors, Cool Colors, Christmas, July 4th, and Halloween** are recognized in reported inventory. Positive rate values already reported by inventory are available read-only. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
 | Inventory changes | New zones/groups appear on later refreshes, including after an initially empty inventory. Missing targets retain their registry entries and become unavailable. |
 | State reporting | Validated snapshots distinguish static colors, white presets, and native patterns, with power and brightness. Unchanged polls avoid redundant Home Assistant state writes. |
 
@@ -112,9 +112,9 @@ The selector uses the same linked light service, credentials, request budget, an
 
 ### Native patterns
 
-The Haven app's Pattern tab lists **All Colors**, **Warm Colors**, and **Cool Colors**, with a separate rate control. The recovered settings map those names to **35**, **33**, and **34**, respectively. Those IDs identify inventory state; they do not establish a working pattern/rate command. The recovered older pattern attempt returned `success: false`, and the reviewed upstream projects do not supply a verified replacement.
+The Haven app's Pattern tab lists **All Colors**, **Warm Colors**, and **Cool Colors**, with a separate rate control. The recovered settings map those names to **35**, **33**, and **34**, respectively. The recovered settings also identify the holiday patterns **Christmas (36)**, **July 4th (37)**, and **Halloween (38)**. The December app screenshots show the standard three patterns; the holiday names are retained for inventory reporting, not advertised as controls. Those IDs identify inventory state; they do not establish a working pattern/rate command. The recovered older pattern attempt returned `success: false`, and the reviewed upstream projects do not supply a verified replacement.
 
-While a zone or group is on and inventory reports one of these patterns with a valid positive `patternSpeed`, its Home Assistant light exposes `haven_reported_pattern_rate`. This is the raw provider value, not a control: the integration does not infer units or convert it to the Haven app's minutes/seconds inputs. The attribute is absent if the field is missing or invalid, the target is off, or a solid preset is reported. It uses the existing inventory calls and makes no additional requests.
+While a zone or group is on and inventory reports one of these patterns with a valid positive `patternSpeed`, its Home Assistant light exposes `haven_reported_pattern_rate`. This is the raw provider value, not a control: the integration does not infer units or convert it to the Haven app's minutes/seconds inputs. The attribute is absent if the field is missing, zero, or invalid, the target is off, or a solid preset is reported. It uses the existing inventory calls and makes no additional requests.
 
 Use the Haven app to select or configure native patterns for now. Part 3 reports their names when inventory returns those IDs, but rejects requests to start them rather than claiming success. `effect: "off"` is only a compatibility reset for the old static-color aliases; it does not represent a verified native-pattern stop command.
 

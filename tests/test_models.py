@@ -107,6 +107,20 @@ class ModelTests(unittest.TestCase):
             self.location.refresh_devices(True)
             self.assertIsNone(self.location.snapshot[self.zone_key].reported_pattern_rate)
 
+    def test_reported_holiday_patterns_accept_positive_rates_but_not_zero(self):
+        from havenlighting.colors import HAVEN_COLOR_MAP, PATTERN_BY_ID
+
+        for color, name, reported, expected in (
+            (36, "Christmas", 63, 63), (37, "July 4th", 120, 120), (38, "Halloween", 0, None),
+        ):
+            with self.subTest(pattern=name):
+                self.api.zones = [zone(colorId=color, patternSpeed=reported)]
+                self.location.refresh_devices(True)
+                self.assertEqual(PATTERN_BY_ID[color], name)
+                self.assertNotIn(name, HAVEN_COLOR_MAP)
+                self.assertEqual(self.location.snapshot[self.zone_key].reported_pattern_rate, expected)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.api.calls))
+
     def test_zone_and_group_with_the_same_number_remain_independent(self):
         self.api.groups = [group(101)]
         self.location.refresh_devices(True)

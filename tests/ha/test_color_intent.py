@@ -476,15 +476,37 @@ async def test_static_color_scene_roundtrip_preserves_the_exact_preset(
     assert hass.states.get(entity_id).attributes["effect"] is None
 
 
-@pytest.mark.parametrize("pattern", ["All Colors", "Warm Colors", "Cool Colors"])
+@pytest.mark.parametrize("pattern", [
+    "All Colors", "Warm Colors", "Cool Colors", "Christmas", "July 4th", "Halloween",
+])
 async def test_native_pattern_commands_are_rejected_without_writes(
     hass, real_loaded_entry, haven_api, pattern,
 ):
     with pytest.raises(HomeAssistantError, match="Native Haven pattern controls"):
         await hass.services.async_call(
-            "light", "turn_on", {"entity_id": entity_for(hass), "effect": pattern},
+            "light", "turn_on", {"entity_id": entity_for(hass), "effect": pattern, "brightness": 128},
             blocking=True,
         )
+    assert haven_api.command_calls == []
+
+
+@pytest.mark.parametrize(("color_id", "name", "reported", "expected"), [
+    (36, "Christmas", 63, 63), (37, "July 4th", 120, 120), (38, "Halloween", 0, None),
+])
+async def test_external_holiday_patterns_are_reported_but_not_selectable(
+    hass, real_loaded_entry, haven_api, color_id, name, reported, expected,
+):
+    from custom_components.haven.havenlighting.colors import HAVEN_COLOR_MAP
+
+    coordinator = hass.data["haven"][real_loaded_entry.entry.entry_id]["coordinators"][0]
+    haven_api.zones[0].update(isOn=True, colorId=color_id, patternSpeed=reported)
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    state = hass.states.get(entity_for(hass))
+    assert state.attributes["effect"] == name
+    assert state.attributes["effect_list"] is None
+    assert state.attributes.get("haven_reported_pattern_rate") == expected
+    assert name not in HAVEN_COLOR_MAP
     assert haven_api.command_calls == []
 
 
