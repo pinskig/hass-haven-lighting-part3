@@ -422,64 +422,67 @@ class TransportTests(unittest.TestCase):
         self.assertGreaterEqual(self.sent[1][3] - self.sent[0][3], 1.0)
         self.assertIsNot(self.sent[0][0], self.sent[1][0])
 
-    def test_repeated_conflict_reschedules_fresh_reads_without_replaying_commands(self):
+    def test_repeated_rate_limit_reschedules_fresh_reads_without_replaying_commands(self):
         gate = RequestGate(min_request_interval=0)
         credentials = self.credentials(gate)
-        # Seed a prior real rate limit and check that 409 never escalates it.
-        self.replies.append((429, {}, {}))
-        with self.assertRaises(ApiError):
-            credentials.make_request("GET", "/LightAndZones/OrderedList/1")
-        self.clock.advance(60)
-
         self.replies.extend([
-            (409, {}, {}),
-            (409, {}, {"Retry-After": formatdate(self.clock.time() + 2700, usegmt=True)}),
+            (429, {}, {}),
+            (429, {}, {"Retry-After": formatdate(self.clock.time() + 3000, usegmt=True)}),
             (200, {"fresh": True}, {}),
         ])
         with self.assertRaises(ApiError) as command:
             credentials.make_request("POST", "/Commands/On", json={"id": 1})
-        self.assertEqual(command.exception.code, 409)
+        self.assertEqual(command.exception.code, 429)
         self.assertEqual(command.exception.retry_after, 900)
         self.assertFalse(command.exception.rate_limited_locally)
         self.clock.advance(899)
         with self.assertRaises(ApiError) as early:
             self.credentials(gate).make_request("GET", "/LightAndZones/OrderedList/1")
-        self.assertEqual(early.exception.code, 409)
+        self.assertEqual(early.exception.code, 429)
         self.assertEqual(early.exception.retry_after, 1)
         self.assertTrue(early.exception.rate_limited_locally)
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self.sent), 1)
         self.clock.advance(1)
         with self.assertRaises(ApiError) as repeat:
             credentials.make_request("GET", "/LightAndZones/OrderedList/1")
-        self.assertEqual(repeat.exception.retry_after, 1800)
-        self.assertEqual(gate.snapshot()["consecutive_429"], 1)
+        self.assertEqual(repeat.exception.retry_after, 2100)
+        self.assertEqual(gate.snapshot()["consecutive_429"], 2)
 
         restored = RequestGate(min_request_interval=0)
         self.assertTrue(restored.restore(gate.snapshot()))
-        self.assertEqual(restored.rate_limit_remaining, 1800)
-        self.clock.advance(1799)
+        self.assertEqual(restored.rate_limit_remaining, 2100)
+        self.clock.advance(2099)
         with self.assertRaises(ApiError) as blocked:
             credentials.make_request("POST", "/Commands/Off", json={"id": 1})
         self.assertTrue(blocked.exception.rate_limited_locally)
-        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(len(self.sent), 2)
         self.clock.advance(1)
         self.assertEqual(
             credentials.make_request("GET", "/LightAndZones/OrderedList/1"), {"fresh": True}
         )
         self.assertEqual([request.method for _, request, _, _ in self.sent], [
-            "GET", "POST", "GET", "GET"
+            "POST", "GET", "GET"
         ])
         self.assertEqual(gate.rate_limit_remaining, 0)
 
-    def test_409_honors_longer_numeric_retry_after(self):
+    def test_409_does_not_start_an_account_cooldown(self):
         gate = RequestGate(min_request_interval=0)
         credentials = self.credentials(gate)
-        self.replies.append((409, {}, {"Retry-After": "1200"}))
+        self.replies.extend([(409, {}, {"Retry-After": "1200"}), (200, {"fresh": True}, {})])
         with self.assertRaises(ApiError) as raised:
-            credentials.make_request("GET", "/LightAndZones/OrderedList/1")
-        self.assertEqual(raised.exception.retry_after, 1200)
-        self.assertEqual(gate.rate_limit_remaining, 1200)
+            credentials.make_request("POST", "/Commands/On", json={"id": 1})
+        self.assertEqual(raised.exception.code, 409)
+        self.assertEqual(gate.rate_limit_remaining, 0)
         self.assertEqual(gate.snapshot()["consecutive_429"], 0)
+        self.assertEqual(credentials.make_request("GET", "/poll"), {"fresh": True})
+        self.assertEqual([request.method for _, request, _, _ in self.sent], ["POST", "GET"])
+
+    def test_legacy_409_deadline_does_not_discard_the_rate_limit_count(self):
+        gate = RequestGate(min_request_interval=0)
+        self.assertTrue(gate.restore({"retry_at": self.clock.time() + 900, "status": 409,
+                                      "consecutive_429": 2}))
+        self.assertEqual(gate.rate_limit_remaining, 0)
+        self.assertEqual(gate.snapshot()["consecutive_429"], 2)
 
     def test_503_honors_retry_after_without_escalating_429(self):
         gate = RequestGate(min_request_interval=0)
@@ -487,7 +490,7 @@ class TransportTests(unittest.TestCase):
         self.replies.append((429, {}, {}))
         with self.assertRaises(ApiError):
             credentials.make_request("GET", "/poll")
-        self.clock.advance(60)
+        self.clock.advance(900)
         self.replies.append((503, {}, {"Retry-After": "1200"}))
         with self.assertRaises(ApiError) as raised:
             credentials.make_request("GET", "/poll")
@@ -560,7 +563,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(len(changes), 1)
         self.assertEqual(set(changes[0]), {"retry_at", "status", "consecutive_429"})
         self.assertEqual(changes[0]["status"], 429)
-        self.assertEqual(changes[0]["retry_at"], self.clock.wall_now + 600)
+        self.assertEqual(changes[0]["retry_at"], self.clock.wall_now + 900)
 
     def test_api_config_is_the_only_endpoint_and_timeout_source(self):
         config = ApiConfig(

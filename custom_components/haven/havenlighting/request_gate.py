@@ -22,7 +22,7 @@ class RequestGate:
 
     DEFAULT_REQUEST_INTERVAL = 1.0
     RATE_LIMIT_BACKOFF_STEPS = (60, 300, 900)
-    CONFLICT_RETRY_FLOOR = 15 * 60
+    RATE_LIMIT_RETRY_FLOOR = 15 * 60
     STABLE_SUCCESS_THRESHOLD = 3
     # Latest representable UTC timestamp (9999-12-31). This bounds malformed
     # persistence and extreme provider values without shortening normal delays.
@@ -93,6 +93,11 @@ class RequestGate:
                 return False
             remaining = max(0.0, float(retry_at) - time.time())
 
+        # Older versions wrote 409 deadlines; keep the 429 count but
+        # do not restore the legacy conflict pause.
+        if status == 409:
+            remaining = 0.0
+
         with self.lock:
             self._consecutive_429 = max(self._consecutive_429, count)
             if remaining:
@@ -124,19 +129,13 @@ class RequestGate:
             self.raise_if_blocked()
             self._next_request_at = time.monotonic() + self.min_request_interval
 
-    def record_conflict(self, retry_after: int | None) -> int:
-        """Delay fresh requests after conflict without replaying a command."""
-        with self.lock:
-            self._consecutive_successes = 0
-            return self._defer(409, max(self.CONFLICT_RETRY_FLOOR, retry_after or 0))
-
     def record_rate_limit(self, retry_after: int | None) -> int:
         """Escalate only an actual HTTP 429, never a locally rejected attempt."""
         with self.lock:
             self._consecutive_429 += 1
             self._consecutive_successes = 0
             step = min(self._consecutive_429 - 1, len(self.RATE_LIMIT_BACKOFF_STEPS) - 1)
-            delay = max(self.RATE_LIMIT_BACKOFF_STEPS[step], retry_after or 0)
+            delay = max(self.RATE_LIMIT_RETRY_FLOOR, self.RATE_LIMIT_BACKOFF_STEPS[step], retry_after or 0)
             return self._defer(429, delay)
 
     def record_service_unavailable(self, retry_after: int) -> int:

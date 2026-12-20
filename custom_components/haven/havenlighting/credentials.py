@@ -335,15 +335,6 @@ class Credentials:
                 if status == 401:
                     self._gate.record_error()
                     raise AuthenticationError("Received 401 Unauthorized response")
-                if status == 409:
-                    cooldown = self._gate.record_conflict(retry_after)
-                    logger.warning("Haven API conflict; requests paused for %ss", cooldown)
-                    raise ApiError(
-                        f"Haven API returned HTTP 409 Conflict for {_request_endpoint_family(path)}; "
-                        f"retry in {cooldown} seconds",
-                        code=409,
-                        retry_after=cooldown,
-                    )
                 if status == 429:
                     cooldown = self._gate.record_rate_limit(retry_after)
                     logger.warning("Haven API rate limited; requests paused for %ss", cooldown)
