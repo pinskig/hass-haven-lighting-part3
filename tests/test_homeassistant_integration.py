@@ -67,6 +67,7 @@ class FakeHomeAssistant:
     def __init__(self):
         self.data = {}
         self.loop = asyncio.get_event_loop()
+        self.async_create_task = Mock(side_effect=self.loop.create_task)
         self.bus = SimpleNamespace(async_listen_once=Mock())
         self.config_entries = SimpleNamespace(
             async_forward_entry_setups=AsyncMock(),
@@ -403,7 +404,9 @@ class HomeAssistantBoundaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError) as raised:
             await entity.async_turn_on()
         self.assertIs(raised.exception.__cause__, rejection)
-        self.coordinator.async_request_refresh.assert_not_awaited()
+        await asyncio.sleep(0)
+        self.coordinator.async_request_refresh.assert_awaited_once()
+        light.turn_on.assert_called_once_with()
         self.location.refresh_and_snapshot.assert_not_called()
         entity.async_write_ha_state.assert_not_called()
 

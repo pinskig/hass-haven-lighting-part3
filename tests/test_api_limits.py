@@ -403,12 +403,12 @@ class SharedRequestLimitTests(OfflineHavenTest):
 
     def test_local_rejections_do_not_restart_or_extend_cooldown(self) -> None:
         self.trigger_limit("60")
-        for elapsed in range(1, 60):
+        for elapsed in range(1, 900):
             self.clock.advance(1)
             with self.assertRaises(ApiError) as raised:
                 self.credentials.make_request("POST", "/Commands/On", json={"id": 101})
             self.assertTrue(raised.exception.rate_limited_locally)
-            self.assertLessEqual(raised.exception.retry_after, 60 - elapsed)
+            self.assertLessEqual(raised.exception.retry_after, 900 - elapsed)
         self.assertEqual(self.request.call_count, 1)
         self.clock.advance(1)
         self.request.side_effect = [response(data={"ok": True})]

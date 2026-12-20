@@ -169,7 +169,7 @@ async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clie
         await hass.async_block_till_done()
 
 
-async def test_conflicting_ha_command_waits_for_fresh_poll_without_replay(
+async def test_rate_limited_ha_command_waits_for_fresh_poll_without_replay(
     hass, real_loaded_entry, budget_transport, gate_clock
 ):
     """Drive the actual HA service and rescheduled coordinator offline."""
@@ -178,7 +178,7 @@ async def test_conflicting_ha_command_waits_for_fresh_poll_without_replay(
     coordinator = hass.data["haven"][context.entry.entry_id]["coordinators"][0]
     start = len(budget_transport.calls)
     budget_transport.command_retry_after = None
-    await throttle_command(hass, context, budget_transport, 409, expected_delay=900)
+    await throttle_command(hass, context, budget_transport, 429, expected_delay=900)
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
             "light", "turn_off", {"entity_id": entity_id}, blocking=True
@@ -233,7 +233,7 @@ async def read_saved_budget(hass, email):
     return document["data"]["accounts"][account_key(email)]
 
 
-@pytest.mark.parametrize("status", [409, 429, 503])
+@pytest.mark.parametrize("status", [429, 503])
 async def test_active_budget_survives_real_entry_reload_without_http(
     hass, real_loaded_entry, budget_transport, real_clients, gate_clock, status
 ):
@@ -263,7 +263,7 @@ async def test_active_budget_survives_real_entry_reload_without_http(
     assert (await read_saved_budget(hass, context.entry.data["email"]))["retry_at"] == saved["retry_at"]
 
 
-@pytest.mark.parametrize("status", [409, 429, 503])
+@pytest.mark.parametrize("status", [429, 503])
 async def test_new_account_store_restores_wall_clock_budget_from_disk(
     hass, real_loaded_entry, budget_transport, gate_clock, status
 ):
@@ -305,7 +305,7 @@ async def test_new_account_store_restores_wall_clock_budget_from_disk(
     assert credentials.closed
 
 
-@pytest.mark.parametrize("status", [409, 429, 503])
+@pytest.mark.parametrize("status", [429, 503])
 async def test_separate_reauth_flow_shares_budget_and_closes_its_real_pool(
     hass, real_loaded_entry, budget_transport, real_clients, status
 ):
@@ -614,7 +614,7 @@ async def test_unchanged_command_failure_keeps_pending_refresh(
     assert hass.states.get(entity_id).attributes["rgb_color"] == (0, 0, 255)
 
 
-@pytest.mark.parametrize("status", [409, 429, 503])
+@pytest.mark.parametrize("status", [429, 503])
 async def test_unchanged_command_failure_does_not_bypass_cooldown(
     hass, real_loaded_entry, budget_transport, status
 ):
