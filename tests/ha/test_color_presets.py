@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from homeassistant.components.light import DATA_PROFILES, Profile
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -97,6 +98,35 @@ async def test_exact_named_colors_and_legacy_aliases_publish_static_state(
     assert hass.states.get(preset_for(hass)).state == name
     assert hass.states.get(preset_for(hass, preset="white_temperature")).state == "unknown"
     assert len(haven_api.poll_calls) == polls_before
+
+
+@pytest.mark.parametrize(
+    ("preset", "option", "color_id"),
+    [("color_preset", "Fire", 12), ("white_temperature", "4400 K", 6)],
+)
+async def test_selectors_honor_default_brightness_when_turning_on_an_off_light(
+    hass, loaded_entry, haven_api, monkeypatch, preset, option, color_id
+):
+    light = entity_for(hass)
+    selector = preset_for(hass, preset=preset)
+    assert hass.states.get(light).state == "off"
+    assert haven_api.zones[0]["lightBrightnessId"] == 5
+    profile = Profile(f"{light}.default", None, None, brightness=204)
+    monkeypatch.setitem(hass.data[DATA_PROFILES].data, profile.name, profile)
+
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": selector, "option": option}, blocking=True
+    )
+
+    # HA supplies brightness through light.turn_on. Haven's Brightness powers
+    # on the target, so the selected preset needs no separate On command.
+    assert [(path, kwargs["json"]) for _, path, kwargs in haven_api.command_calls] == [
+        ("/Commands/Brightness", {"id": 101, "type": "Zone", "brightness": 8}),
+        ("/Commands/SetColor", {"id": 101, "type": "Zone", "colorId": color_id}),
+    ]
+    assert hass.states.get(light).state == "on"
+    assert hass.states.get(light).attributes["brightness"] == 204
+    assert hass.states.get(selector).state == option
 
 
 async def test_color_selector_resolves_renamed_light_and_preserves_context(

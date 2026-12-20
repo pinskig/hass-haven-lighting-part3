@@ -30,6 +30,9 @@ class AccountGateStore:
         self._store = Store(hass, 1, f"{DOMAIN}.request_budgets")
         self._load_lock = asyncio.Lock()
         self._save_lock = asyncio.Lock()
+        self._revision = 0
+        self._saved_revision = 0
+        self._save_timer: asyncio.TimerHandle | None = None
         self._loaded = False
         self._gates: dict[str, RequestGate] = {}
         self._snapshots: dict[str, dict[str, Any]] = {}
@@ -86,19 +89,38 @@ class AccountGateStore:
 
     @callback
     def _record_snapshot(self, key: str, snapshot: dict[str, Any]) -> None:
+        if self._snapshots.get(key) == snapshot:
+            return
         self._snapshots[key] = dict(snapshot)
-        self._store.async_delay_save(self._serialize, 1)
+        self._revision += 1
+        # Both the delayed save and an immediate flush must use the same lock.
+        if self._save_timer is not None:
+            self._save_timer.cancel()
+        self._save_timer = self.hass.loop.call_later(1, self._schedule_flush)
+
+    @callback
+    def _schedule_flush(self) -> None:
+        self._save_timer = None
+        self.hass.async_create_task(self.async_flush())
 
     @callback
     def _serialize(self) -> dict[str, Any]:
         return {"accounts": {key: dict(value) for key, value in self._snapshots.items()}}
 
     async def async_flush(self) -> None:
-        """Persist completed request outcomes before returning setup errors."""
+        """Submit changed budgets to Home Assistant before returning errors."""
         # Allow callbacks posted by the just-completed executor job to run.
         await asyncio.sleep(0)
         async with self._save_lock:
+            revision = self._revision
+            if revision == self._saved_revision:
+                return
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+                self._save_timer = None
             await self._store.async_save(self._serialize())
+            # A gate may have published a newer snapshot during the await.
+            self._saved_revision = revision
 
     async def _async_shutdown(self, _event: Any) -> None:
         clients = tuple(self._clients)

@@ -26,7 +26,9 @@ from .havenlighting.colors import (
     KELVIN_BY_ID,
 )
 from .havenlighting.models import TargetKey
-from .registry import async_prepare_registries, entity_unique_id
+from .registry import (
+    COLOR_PRESET_SUFFIX, WHITE_TEMPERATURE_SUFFIX, async_watch_inventory, entity_unique_id,
+)
 
 WHITE_TEMPERATURE_OPTIONS = {f"{kelvin} K": kelvin for kelvin in HAVEN_KELVIN_MAP}
 
@@ -42,33 +44,15 @@ async def async_setup_entry(
 ) -> None:
     """Add both companion selectors when each zone or group is discovered."""
     coordinators: list[HavenCoordinator] = hass.data[DOMAIN][config_entry.entry_id]["coordinators"]
-    warned: set[str] = set()
-
-    def watch_inventory(coordinator: HavenCoordinator) -> None:
-        known: set[TargetKey] = set()
-
-        @callback
-        def add_new_entities() -> None:
-            if not coordinator.last_update_success:
-                return
-            added = (coordinator.data or {}).keys() - known
-            if not added:
-                return
-            async_prepare_registries(hass, config_entry, coordinators, warned)
-            keys = sorted(added, key=lambda key: (key.kind, key.remote_id))
-            entities = [
+    for coordinator in coordinators:
+        async_watch_inventory(
+            hass, config_entry, coordinator,
+            lambda keys, coordinator=coordinator: async_add_entities([
                 entity_class(key, coordinator)
                 for key in keys
                 for entity_class in (HavenWhiteTemperatureSelect, HavenColorPresetSelect)
-            ]
-            known.update(keys)
-            async_add_entities(entities)
-
-        config_entry.async_on_unload(coordinator.async_add_listener(add_new_entities))
-        add_new_entities()
-
-    for coordinator in coordinators:
-        watch_inventory(coordinator)
+            ]),
+        )
 
 
 class _HavenPresetSelect(CoordinatorEntity[HavenCoordinator], SelectEntity):
@@ -137,7 +121,7 @@ class HavenWhiteTemperatureSelect(_HavenPresetSelect):
 
     _attr_translation_key = "white_temperature"
     _attr_options = list(WHITE_TEMPERATURE_OPTIONS)
-    _unique_id_suffix = "white_temperature"
+    _unique_id_suffix = WHITE_TEMPERATURE_SUFFIX
 
     @property
     def current_option(self) -> str | None:
@@ -157,7 +141,7 @@ class HavenColorPresetSelect(_HavenPresetSelect):
 
     _attr_translation_key = "color_preset"
     _attr_options = list(HAVEN_COLOR_MAP)
-    _unique_id_suffix = "color_preset"
+    _unique_id_suffix = COLOR_PRESET_SUFFIX
 
     @property
     def current_option(self) -> str | None:

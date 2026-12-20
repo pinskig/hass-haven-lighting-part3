@@ -38,6 +38,7 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
     ) -> None:
         self.location = location
         self.account_id = account_id
+        self._unloaded = False
         self._refresh_lock = asyncio.Lock()
         self._refresh_generation = 0
         self._last_refresh_error: BaseException | None = None
@@ -58,6 +59,11 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
             ),
         )
         self.config_entry = entry
+
+    async def async_shutdown(self) -> None:
+        """Prevent a late command acknowledgement from restarting polling."""
+        self._unloaded = True
+        await super().async_shutdown()
 
     async def _async_update_data(self) -> dict[TargetKey, LightState]:
         # Also serialize explicit refreshes on older HA coordinator versions.
@@ -103,8 +109,8 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
             delay = max(MINIMUM_POLL_RETRY_DELAY, error.retry_after or 0)
             self.update_interval = timedelta(seconds=delay)
             failure = UpdateFailed(str(error))
-            # Current HA honors this for setup and scheduled retries. Older
-            # versions use update_interval; Credentials still gates all HTTP.
+            # Current HA honors this for scheduled retries. The request gate
+            # enforces cooldowns during setup and on older HA versions too.
             failure.retry_after = delay
             raise failure from error
 
@@ -141,16 +147,31 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
             )
         with request_trace(trace_id):
             async with self._refresh_lock:
+                if self._unloaded:
+                    raise HomeAssistantError("Haven integration is unloaded")
                 before = (self.data or {}).get(key)
                 started = time.monotonic()
                 _LOGGER.debug(
                     "Haven action: phase=started trace=%s queue_wait=%.3fs",
                     trace_id, started - received_at,
                 )
-                try:
-                    data = await self.hass.async_add_executor_job(
+                # Waiting for the lock is cancellable. Once submitted, a worker
+                # can still change the lights. Keep HA's service ordering until
+                # we have handled its result, even on repeated cancellation.
+                cancelled = None
+                worker = asyncio.ensure_future(
+                    self.hass.async_add_executor_job(
                         copy_context().run, self.location.execute_commands, key, commands
                     )
+                )
+                while not worker.done():
+                    try:
+                        # Cancelling wait() leaves the executor future intact.
+                        await asyncio.wait((worker,))
+                    except asyncio.CancelledError as exc:
+                        cancelled = exc
+                try:
+                    data = worker.result()
                 except (ApiError, AuthenticationError) as error:
                     # Acknowledgments permit optimistic state, not confirmation
                     # of physical device state. Keep accepted partial changes.
@@ -158,7 +179,7 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
                     self._last_refresh_data = data
                     # Do not cancel reconciliation or postpone the normal poll
                     # when a failed batch has changed only part of the state.
-                    if self.last_update_success and data != self.data:
+                    if not self._unloaded and self.last_update_success and data != self.data:
                         self.data = data
                         self.async_update_listeners()
                     if _LOGGER.isEnabledFor(logging.DEBUG):
@@ -172,18 +193,19 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
                         )
                     accounts = await async_get_account_store(self.hass)
                     await accounts.async_flush()
-                    if (
-                        isinstance(error, ApiError)
-                        and error.code == 429
-                        and not error.rate_limited_locally
-                    ):
-                        # Queue only a fresh read, never the rejected write. The
-                        # gate suppresses HTTP until the rate-limit cooldown ends.
-                        # Do not await while holding the command/refresh lock.
-                        self.hass.async_create_task(self.async_request_refresh())
+                    if not self._unloaded:
+                        if isinstance(error, AuthenticationError):
+                            self.config_entry.async_start_reauth(self.hass)
+                        elif error.code == 429 and not error.rate_limited_locally:
+                            # Queue only a read. The gate suppresses HTTP until
+                            # the cooldown ends. Don't await it under the lock.
+                            self.hass.async_create_task(self.async_request_refresh())
+                    if cancelled is not None:
+                        raise cancelled from None
                     raise HomeAssistantError(str(error)) from error
                 self._last_refresh_data = data
-                self.async_set_updated_data(data)
+                if not self._unloaded:
+                    self.async_set_updated_data(data)
                 if _LOGGER.isEnabledFor(logging.DEBUG):
                     _LOGGER.debug(
                         "Haven action: phase=accepted trace=%s target=%s elapsed=%.3fs "
@@ -192,4 +214,7 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
                         time.monotonic() - started,
                         state_description(before), state_description(data.get(key)),
                     )
-            await self.async_request_refresh()
+            if not self._unloaded:
+                await self.async_request_refresh()
+            if cancelled is not None:
+                raise cancelled

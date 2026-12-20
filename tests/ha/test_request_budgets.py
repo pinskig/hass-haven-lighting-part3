@@ -67,6 +67,7 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
     """Return real Response objects and observe actual session/pool closure."""
     transport = SimpleNamespace(
         calls=[], login_calls=[], login_status=200, login_retry_after=None,
+        refresh_status=200, refresh_account_id=int(ACCOUNT_ID),
         command_status=None, command_retry_after=3600, command_success_status=200,
         command_response_body=None,
         closed_sessions=[], closed_adapters=[],
@@ -95,6 +96,10 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
                 )
             return response(200, {
                 "token": "test-access-token", "refreshToken": "test-refresh-token", "id": int(ACCOUNT_ID)
+            }, url)
+        if path == "/Auth/Refresh":
+            return response(transport.refresh_status, {
+                "token": "new-token", "refreshToken": "new-refresh", "id": transport.refresh_account_id,
             }, url)
         if path == "/user/GetUserInfo":
             return response(200, {
@@ -169,6 +174,47 @@ async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clie
         await hass.async_block_till_done()
 
 
+@pytest.mark.parametrize(
+    ("refresh_status", "expect_reauth"),
+    [(200, True), (401, True), (503, False), (429, False)],
+    ids=["account-changed", "refresh-rejected", "unavailable", "rate-limited"],
+)
+async def test_command_refresh_failure_starts_reauth_only_for_credentials(
+    hass, real_loaded_entry, budget_transport, refresh_status, expect_reauth
+):
+    """An expired session must be actionable even with polling disabled."""
+    entry = real_loaded_entry.entry
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await async_drain_scheduled_work(hass)
+    budget_transport.command_status = 401
+    budget_transport.refresh_status = refresh_status
+    budget_transport.refresh_account_id = int(ACCOUNT_ID) + 1
+
+    async def failed_command():
+        before = len(budget_transport.calls)
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call(
+                "light", "turn_on", {"entity_id": entity_for(hass)}, blocking=True
+            )
+        await async_drain_scheduled_work(hass)
+        assert [(method, path) for _, method, path in budget_transport.calls[before:]] == [
+            ("POST", "/Commands/On"), ("POST", "/Auth/Refresh"),
+        ]
+        return [
+            flow["flow_id"]
+            for flow in entry.async_get_active_flows(hass, {config_entries.SOURCE_REAUTH})
+        ]
+
+    flows = await failed_command()
+    if expect_reauth:
+        assert len(flows) == 1
+        assert await failed_command() == flows
+        hass.config_entries.flow.async_abort(flows[0])
+    else:
+        assert not flows
+
+
 async def test_rate_limited_ha_command_waits_for_fresh_poll_without_replay(
     hass, real_loaded_entry, budget_transport, gate_clock
 ):
@@ -184,6 +230,7 @@ async def test_rate_limited_ha_command_waits_for_fresh_poll_without_replay(
             "light", "turn_off", {"entity_id": entity_id}, blocking=True
         )
     await async_drain_scheduled_work(hass)
+    assert not any(context.entry.async_get_active_flows(hass, {config_entries.SOURCE_REAUTH}))
     now = dt_util.utcnow()
     gate_clock.wall += 6
     gate_clock.monotonic += 6

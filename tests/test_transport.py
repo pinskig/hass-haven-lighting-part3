@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 import sys
 import threading
+import traceback
 import unittest
 from unittest.mock import patch
 
@@ -179,7 +180,7 @@ class TransportTests(unittest.TestCase):
         light = self.light(credentials)
         self.replies.extend([
             (401, b"", {}),
-            (200, {"token": "replacement-token", "refreshToken": "replacement-refresh", "id": 123}, {}),
+            (200, {"token": "replacement-token", "refreshToken": "replacement-refresh", "id": "123"}, {}),
             (202, b"", {}),
         ])
         light.set_color(25)
@@ -190,6 +191,25 @@ class TransportTests(unittest.TestCase):
         self.assertTrue(self.sent[2][1].url.endswith("/Commands/SetColor"))
         self.assertEqual(self.sent[0][1].body, self.sent[2][1].body)
         self.assertEqual(self.sent[2][1].headers["Authorization"], "Bearer replacement-token")
+
+    def test_401_refresh_for_another_account_never_replays_command(self):
+        credentials = self.credentials(RequestGate(min_request_interval=0))
+        light = self.light(credentials)
+        previous = light.state
+        self.replies.extend([
+            (401, b"", {}),
+            (200, {"token": "other-token", "refreshToken": "other-refresh", "id": 124}, {}),
+            (202, b"", {}),
+        ])
+        with self.assertRaises(AuthenticationError):
+            light.set_color(25)
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(self.sent[0][1].url.endswith("/Commands/SetColor"))
+        self.assertTrue(self.sent[1][1].url.endswith("/Auth/Refresh"))
+        self.assertEqual(credentials.account_id, "123")
+        self.assertEqual(credentials._token, "audit-token")
+        self.assertEqual(credentials._refresh_token, "audit-refresh")
+        self.assertIs(light.state, previous)
 
     def test_command_opt_in_never_applies_to_token_refresh(self):
         credentials = self.credentials(RequestGate(min_request_interval=0))
@@ -270,6 +290,28 @@ class TransportTests(unittest.TestCase):
         # The helper seeds an old bearer token; anonymous login must omit it.
         self.assertNotIn("Authorization", request.headers)
 
+    def test_unsafe_bearer_tokens_are_rejected_before_use_or_replacement(self):
+        credentials = self.credentials(RequestGate(min_request_interval=0))
+        for operation, token in (
+            (lambda: credentials.authenticate("offline@example.invalid", "DUMMY_PASSWORD"), "PRIVATE_\nTOKEN"),
+            (credentials.refresh_token, "PRIVATE_\rTOKEN"),
+            (credentials.refresh_token, "PRIVATE_\x00TOKEN"),
+            (credentials.refresh_token, "PRIVATE_\u2603TOKEN"),
+        ):
+            with self.subTest(token=token):
+                self.replies.append((200, {
+                    "token": token, "id": 123, "refreshToken": "PRIVATE_REFRESH",
+                }, {}))
+                before = len(self.sent)
+                with self.assertLogs(credentials_module.logger, level="DEBUG") as captured:
+                    with self.assertRaises(ApiError) as raised:
+                        operation()
+                self.assertEqual(len(self.sent), before + 1)
+                self.assertEqual(credentials._token, "audit-token")
+                self.assertEqual(credentials._refresh_token, "audit-refresh")
+                diagnostics = traceback.format_exception(raised.exception) + captured.output
+                self.assertNotIn("PRIVATE_", "\n".join(diagnostics))
+
     def test_authenticate_400_requests_reauthentication_without_exposing_secrets(self):
         credentials = self.credentials(RequestGate(min_request_interval=0))
         self.replies.append((400, {"message": "PRIVATE_PROVIDER_RESPONSE"}, {}))
@@ -313,6 +355,8 @@ class TransportTests(unittest.TestCase):
                 with self.assertRaises(ApiError) as raised:
                     operation()
                 self.assertEqual(raised.exception.code, 400)
+                self.assertIn("HTTP 400", str(raised.exception))
+                self.assertNotIn("123456", "".join(traceback.format_exception(raised.exception)))
                 self.assertNotIsInstance(raised.exception, AuthenticationError)
                 self.assertEqual(len(self.sent), before + 1)
 
@@ -699,7 +743,7 @@ class TransportTests(unittest.TestCase):
 
         with patch.object(requests.adapters.HTTPAdapter, "send", new=send), \
                 self.assertLogs(credentials_module.logger, level="DEBUG") as captured:
-            with self.assertRaises(ApiError):
+            with self.assertRaises(ApiError) as raised:
                 credentials.make_request("POST", "/Commands/Off", json={"id": 987654})
 
         self.assertEqual(len(self.sent), 1)
@@ -707,7 +751,9 @@ class TransportTests(unittest.TestCase):
             "Haven HTTP attempt: method=POST endpoint=/Commands/Off status=request_failed elapsed=0.500s "
             f"version={credentials_module.INTEGRATION_VERSION} response_bytes=unavailable trace=-",
         ])
-        self.assertNotIn("PRIVATE_EXCEPTION_DETAIL", "\n".join(captured.output))
+        self.assertIn("Timeout", str(raised.exception))
+        diagnostics = traceback.format_exception(raised.exception) + captured.output
+        self.assertNotIn("PRIVATE_EXCEPTION_DETAIL", "\n".join(diagnostics))
 
     def test_debug_does_not_count_local_cooldown_rejections(self):
         credentials = self.credentials(RequestGate(min_request_interval=0))
