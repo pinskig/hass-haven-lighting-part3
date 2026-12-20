@@ -8,10 +8,11 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant import config_entries
+from homeassistant.core import callback
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.data_entry_flow import FlowResult
 
-from .const import DOMAIN
+from .const import CONF_SOLAR_POLLING, DOMAIN
 from .havenlighting import HavenClient
 from .havenlighting.exceptions import ApiError, AuthenticationError
 from .runtime import async_get_account_store
@@ -27,6 +28,11 @@ class HavenConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         super().__init__()
         self._reauth_entry: config_entries.ConfigEntry | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> HavenOptionsFlow:
+        return HavenOptionsFlow(config_entry)
 
     async def _async_authenticate(self, data: dict[str, Any]) -> dict[str, str]:
         accounts = await async_get_account_store(self.hass)
@@ -110,4 +116,28 @@ class HavenConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={"email": entry.data[CONF_EMAIL]},
             data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
             errors=errors,
+        )
+
+
+class HavenOptionsFlow(config_entries.OptionsFlow):
+    """Configure healthy inventory cadence without reloading the entry."""
+
+    def __init__(self, entry: config_entries.ConfigEntry) -> None:
+        # Store under a private name to work with HA both before and after its
+        # OptionsFlow gained its own config_entry property.
+        self._entry = entry
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        if user_input is not None:
+            return self.async_create_entry(title="", data={**self._entry.options, **user_input})
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema({
+                vol.Required(
+                    CONF_SOLAR_POLLING,
+                    default=self._entry.options.get(CONF_SOLAR_POLLING, False),
+                ): bool,
+            }),
         )

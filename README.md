@@ -122,9 +122,9 @@ Use the Haven app to select or configure native patterns for now. Part 3 reports
 
 ### Shared updates
 
-One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every five minutes**. A healthy refresh makes **one GET request** for compatible locations (about **12 background requests per hour** per coordinator). Legacy inventory uses two GETs (about **24 per hour**). Overlapping refreshes share the result instead of independently polling for every entity.
+One Home Assistant coordinator serves all entities for a discovered location. Background refreshes default to **once every five minutes**. A healthy refresh makes **one GET request** for compatible locations (about **12 background requests per hour** per coordinator). Legacy inventory uses two GETs (about **24 per hour**). Overlapping refreshes share the result instead of independently polling for every entity.
 
-Successful commands update the addressed target's cached state and request a shared refresh after a **five-second debounce window**. That refresh lets related zones and groups catch up with the server. Network delays and provider cooldowns can extend the wait. Polling continues while lights are off or the inventory is empty. Changes made outside Home Assistant may take about five minutes to show up. Authentication, discovery, commands, and post-command refreshes add traffic beyond the normal background polling.
+Successful commands update the addressed target's cached state and request a shared refresh after a **five-second debounce window**. That refresh lets related zones and groups catch up with the server. Network delays and provider cooldowns can extend the wait. Polling continues while lights are off or the inventory is empty. With the default cadence, changes made outside Home Assistant may take about five minutes to show up. Authentication, discovery, commands, and post-command refreshes add traffic beyond the normal background polling.
 
 Light commands accept an empty successful HTTP response as an acknowledgment, including HTTP 200, 202, and 204. Acknowledgment updates the cached state; it does not prove the physical lights have finished changing. The scheduled inventory refresh reconciles the state reported by Haven. Version 1.0.13 also rejects an explicit JSON `success: false` in a command result object or top-level result list, even when HTTP itself succeeded. It does not infer a complete response schema from this field. Nonempty malformed responses remain errors, and authentication and inventory requests still require valid response data.
 
@@ -141,6 +141,12 @@ Rapid color or temperature selections can queue faster than the account budget p
 **Haven processes each queued selection.** A prototype investigated for 1.0.13 admitted newer color intents early but changed how Home Assistant resolved a queued `light.toggle`: it could read old power state and issue On instead of Off. The release retains Home Assistant's existing service semaphore and the location/account locks. Both preset dropdowns delegate to the same light service instead of independently changing power through a second platform. A safe future coalescer must preserve the original intent of relative actions, including toggle and brightness steps, before Home Assistant converts them to absolute commands. Private coroutine inspection and global service overrides are not used.
 
 The diagnostics below distinguish service waiting, requested values, preset mapping, optimistic acknowledgments, and later inventory state. Snapping once to a configured preset is expected; repeated movement through older selections or movement after a later inventory read requires those records to identify the cause. Later valid inventory reports remain authoritative, so genuine changes from the Haven app are not permanently hidden.
+
+### Optional solar-aware polling
+
+In **Settings → Devices & Services → Haven Lighting Part 3 → Configure**, turn on **Solar-aware background polling**. This setting applies per Haven entry on its next successful inventory refresh and does not reload the integration.
+
+The interval is **five minutes** from 30 minutes before sunset through 30 minutes after sunrise, and **up to 15 minutes** in full daylight. The coordinator shortens the final daylight wait toward the evening window without polling more often than five minutes. It uses Home Assistant's configured location and timezone; no Sun entity, network lookup, or custom automation is needed. Missing or invalid solar times, including polar conditions, safely fall back to five minutes. Daytime changes made outside Home Assistant may take up to 15 minutes to show; keep this off if fixed five-minute detection is more important. This setting does not change the five-second command readback, provider cooldowns, or failure retry behavior.
 
 ### Shared account budget
 
