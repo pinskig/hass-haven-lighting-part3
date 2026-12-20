@@ -33,6 +33,7 @@ class LightState:
     is_on: bool
     brightness: int
     color_id: Optional[int] = None
+    reported_pattern_rate: Optional[int] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.key, TargetKey):
@@ -47,6 +48,10 @@ class LightState:
             type(self.color_id) is not int or self.color_id < 0
         ):
             raise ValueError("color_id must be a nonnegative integer or None")
+        if self.reported_pattern_rate is not None and (
+            type(self.reported_pattern_rate) is not int or self.reported_pattern_rate <= 0
+        ):
+            raise ValueError("reported_pattern_rate must be a positive integer or None")
 
 
 @dataclass(frozen=True, slots=True)

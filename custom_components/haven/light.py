@@ -144,6 +144,20 @@ class HavenLight(CoordinatorEntity[HavenCoordinator], LightEntity):
     def effect(self) -> str | None:
         return PATTERN_BY_ID.get(self._state.color_id)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, int] | None:
+        """Expose only inventory-confirmed rates, never a writable control."""
+        state = (self.coordinator.data or {}).get(self._key)
+        if (
+            self.coordinator.last_update_success
+            and state is not None
+            and state.is_on
+            and state.color_id in PATTERN_BY_ID
+            and state.reported_pattern_rate is not None
+        ):
+            return {"haven_reported_pattern_rate": state.reported_pattern_rate}
+        return None
+
     async def async_request_call(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Trace HA's service wait without changing its semaphore or inputs.
 

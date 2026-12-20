@@ -3,6 +3,7 @@
 from typing import Any
 import re
 
+from .colors import PATTERN_BY_ID
 from .exceptions import ApiError
 from .models import LightState, TargetKey, TargetKind
 
@@ -75,10 +76,20 @@ def parse_target_state(
     color = data.get("colorId")
     if color is not None:
         color = parse_integer(color, "colorId")
+    # The provider sometimes returns zero, a negative sentinel, or no rate.
+    # Only display positive rates explicitly reported while a known pattern is on.
+    rate = None
+    if is_on and color in PATTERN_BY_ID:
+        try:
+            rate = parse_integer(data.get("patternSpeed"), "patternSpeed", minimum=1)
+        except ApiError:
+            # This optional field must not make the whole inventory unavailable.
+            pass
     return LightState(
         key=TargetKey(location, kind, remote_id),
         name=name,
         is_on=is_on,
         brightness=haven_to_ha_brightness(level),
         color_id=color,
+        reported_pattern_rate=rate,
     )
