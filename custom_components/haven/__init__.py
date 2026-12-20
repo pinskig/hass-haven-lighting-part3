@@ -12,10 +12,11 @@ from .const import DOMAIN
 from .coordinator import HavenCoordinator
 from .havenlighting import HavenClient
 from .havenlighting.exceptions import ApiError, AuthenticationError
+from .local_status import diagnostic_error
 from .runtime import async_get_account_store
 from .registry import async_prepare_registries
 
-PLATFORMS: list[Platform] = [Platform.LIGHT, Platform.SELECT]
+PLATFORMS: list[Platform] = [Platform.LIGHT, Platform.SELECT, Platform.BINARY_SENSOR]
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Haven Lighting from a config entry."""
@@ -48,9 +49,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if client.account_id is None:
             raise AuthenticationError("Haven did not return a valid account identifier")
     except AuthenticationError as error:
+        runtime["setup_diagnostic_error"] = diagnostic_error(error, "setup")
         runtime["authentication_required"] = True
         raise ConfigEntryAuthFailed(str(error)) from error
     except ApiError as error:
+        runtime["setup_diagnostic_error"] = diagnostic_error(error, "setup")
         await accounts.async_flush()
         failure = ConfigEntryNotReady(str(error))
         failure.retry_after = error.retry_after
@@ -70,6 +73,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             async_prepare_registries(hass, entry, coordinators, set())
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except (Exception, asyncio.CancelledError) as error:
+        errors = [c.last_diagnostic_error for c in coordinators if c.last_diagnostic_error]
+        if errors:
+            runtime["setup_diagnostic_error"] = max(errors, key=lambda item: item["at"])
         if isinstance(error, ConfigEntryAuthFailed):
             runtime["authentication_required"] = True
         for coordinator in coordinators:

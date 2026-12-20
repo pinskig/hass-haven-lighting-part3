@@ -222,7 +222,7 @@ def framework_modules():
             setattr(modules[parent], attribute, module)
     modules["homeassistant.config_entries"].ConfigEntry = ConfigEntry
     modules["homeassistant.config_entries"].ConfigFlow = ConfigFlow
-    modules["homeassistant.const"].Platform = SimpleNamespace(LIGHT="light", SELECT="select")
+    modules["homeassistant.const"].Platform = SimpleNamespace(LIGHT="light", SELECT="select", BINARY_SENSOR="binary_sensor")
     modules["homeassistant.const"].CONF_EMAIL = "email"
     modules["homeassistant.const"].CONF_PASSWORD = "password"
     modules["homeassistant.const"].EVENT_HOMEASSISTANT_STOP = "homeassistant_stop"
@@ -556,6 +556,7 @@ class HomeAssistantBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 coordinator = SimpleNamespace(
                     async_config_entry_first_refresh=AsyncMock(side_effect=ConfigEntryAuthFailed("Expired")),
+                    last_diagnostic_error=None,
                     async_shutdown=AsyncMock(),
                 )
                 with patch.object(self.integration, "HavenClient", return_value=client) as factory, \
@@ -581,7 +582,8 @@ class HomeAssistantBoundaryTests(unittest.IsolatedAsyncioTestCase):
             discover_locations=Mock(return_value={12345: self.location}),
         )
         coordinator = SimpleNamespace(
-            async_config_entry_first_refresh=AsyncMock(), async_shutdown=AsyncMock()
+            async_config_entry_first_refresh=AsyncMock(), async_shutdown=AsyncMock(),
+            last_diagnostic_error=None
         )
         self.hass.config_entries.async_forward_entry_setups.side_effect = asyncio.CancelledError()
         with patch.object(self.integration, "HavenClient", return_value=client), \

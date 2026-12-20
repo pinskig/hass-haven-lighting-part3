@@ -158,7 +158,7 @@ async def test_color_requests_execute_in_order_and_settle_on_final_intent(
     await async_drain_scheduled_work(hass)
     state = hass.states.get(entity_id)
     assert state.attributes["color_mode"] == "rgb"
-    assert state.attributes["rgb_color"] == (0, 0, 255)
+    assert state.attributes["rgb_color"] == (33, 96, 255)
     assert state.attributes["color_temp_kelvin"] is None
     assert _commands(haven_api) == expected
 
@@ -323,7 +323,7 @@ async def test_queued_legacy_effect_off_preserves_a_color_outside_the_old_alias_
     state = hass.states.get(entity_id)
     assert state.attributes["effect"] is None
     assert state.attributes["color_mode"] == "rgb"
-    assert state.attributes["rgb_color"] == (0, 0, 255)
+    assert state.attributes["rgb_color"] == (33, 96, 255)
 
 
 @pytest.mark.parametrize(
@@ -423,21 +423,26 @@ async def test_rgb_white_after_queued_temperature_keeps_the_new_white_preset(
 
 
 @pytest.mark.parametrize(
-    ("rgb", "expected_id"), [([255, 196, 160], 29), ([255, 254, 252], 28)],
+    ("rgb", "expected_id"), [([255, 196, 160], 51), ([255, 254, 252], 51), ([255, 95, 0], 39), ([59, 50, 255], 57)],
 )
-async def test_nonwhite_rgb_still_uses_the_existing_color_presets(
+async def test_nonwhite_rgb_snaps_to_verified_color_presets(
     hass, real_loaded_entry, haven_api, rgb, expected_id,
 ):
-    """Do not reinterpret pale colors as an invented Kelvin temperature."""
+    """Snap arbitrary RGB to a verified color without extra provider reads."""
     entity_id = entity_for(hass)
+    polls_before = len(haven_api.poll_calls)
     await hass.services.async_call(
         "light", "turn_on", {"entity_id": entity_id, "rgb_color": rgb}, blocking=True,
     )
     assert _commands(haven_api) == _color_commands(expected_id)
+    assert len(haven_api.poll_calls) == polls_before
     assert hass.states.get(entity_id).attributes["color_mode"] == "rgb"
 
 
-@pytest.mark.parametrize(("name", "color_id"), [("Fire", 12), ("Sunset", 17)])
+@pytest.mark.parametrize(("name", "color_id"), [
+    ("Fire", 12), ("Sunset", 17), ("Orange", 39), ("Apple Green", 56),
+    ("Royal Blue", 57), ("Deep Pink", 54),
+])
 async def test_static_color_scene_roundtrip_preserves_the_exact_preset(
     hass, real_loaded_entry, haven_api, name, color_id,
 ):
@@ -481,3 +486,19 @@ async def test_native_pattern_commands_are_rejected_without_writes(
             blocking=True,
         )
     assert haven_api.command_calls == []
+
+
+def test_exact_swatches_and_legacy_inputs_precede_approximation():
+    from custom_components.haven.havenlighting.colors import (
+        APP_STATIC_COLORS, HAVEN_RGB_MAP, RGB_BY_ID,
+    )
+    from custom_components.haven.light import HavenLight
+
+    for _name, color_id, rgb in APP_STATIC_COLORS:
+        assert RGB_BY_ID[color_id] == rgb
+        assert HavenLight._find_closest_color_id(*rgb) == color_id
+    for rgb, legacy_id in HAVEN_RGB_MAP.items():
+        assert HavenLight._find_closest_color_id(*rgb) == legacy_id
+    # Equidistant from Red and Hot Pink: earlier app tile wins.
+    assert HavenLight._find_closest_color_id(255, 0, 69) == 11
+    assert HavenLight._find_closest_color_id(255, 95, 0) == 39
