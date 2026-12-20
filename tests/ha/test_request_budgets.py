@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+from math import ceil
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -735,7 +736,7 @@ async def test_local_cooldown_status_and_native_diagnostics_never_call_haven(
     assert cooldown["last_error"]["source"] == "command"
     assert cooldown["cooldown_http_status"] == 429
     assert cooldown["next_eligible_provider_request"] == dt_util.utc_from_timestamp(
-        gate_clock.wall + 900
+        ceil(gate_clock.wall + 900)
     ).isoformat()
     assert cooldown["last_successful_inventory_read"] == healthy["last_successful_inventory_read"]
     assert set(cooldown) == {
