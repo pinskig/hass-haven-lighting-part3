@@ -429,3 +429,46 @@ async def test_initially_missing_legacy_target_migrates_when_it_returns(
     assert entity_for(hass) == old_entity.entity_id
     assert entities.async_get(old_entity.entity_id).device_id == old_device.id
     assert hass.states.get(old_entity.entity_id).state == "off"
+
+
+async def test_upgrade_preserves_existing_haven_devices_with_foreign_composite_ids(
+    hass, entry, client_factory, other_entry
+):
+    """Start the real entry over existing 1.0.18-shaped registry records."""
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    controller_uid = f"haven:{ACCOUNT_ID}:location:{LOCATION_ID}"
+    target_uid = f"haven:{ACCOUNT_ID}:{LOCATION_ID}:zone:101"
+    foreign_ids = {
+        ("other", "vendor-identifier", "scope"),
+        ("haven", controller_uid, "different-scope"),
+        ("haven", target_uid, "different-scope"),
+    }
+    unrelated = devices.async_get_or_create(
+        config_entry_id=other_entry.entry_id, identifiers=foreign_ids, name="Unrelated",
+    )
+    controller = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("haven", controller_uid)},
+        model="Haven Controller/Location", name="Existing controller",
+    )
+    light_device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("haven", target_uid)},
+        model="Haven Zone", name="Existing zone",
+    )
+    devices.async_update_device(light_device.id, name_by_user="Keep me", via_device_id=controller.id)
+    old_light = entities.async_get_or_create(
+        "light", "haven", target_uid, config_entry=entry, device_id=light_device.id,
+        suggested_object_id="existing_test_haven",
+    )
+
+    assert devices.async_get(unrelated.id).identifiers == foreign_ids
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entity_for(hass) == old_light.entity_id
+    assert hass.states.get(old_light.entity_id).state == "off"
+    assert entities.async_get(old_light.entity_id).device_id == light_device.id
+    assert devices.async_get(light_device.id).via_device_id == controller.id
+    assert devices.async_get(light_device.id).name_by_user == "Keep me"
+    assert devices.async_get(unrelated.id) == unrelated
+    await hass.config_entries.async_unload(entry.entry_id)

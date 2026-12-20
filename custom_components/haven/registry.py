@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -27,6 +27,18 @@ def entity_unique_id(account_id: str, key: TargetKey) -> str:
 
 def location_identifier(account_id: str, location_id: int) -> str:
     return f"haven:{account_id}:location:{location_id}"
+
+
+def _haven_identifiers(device) -> Iterator[str]:
+    """Read exact Haven pairs; HA or other integrations can store composite IDs."""
+    for identifier in device.identifiers:
+        if (
+            isinstance(identifier, tuple)
+            and len(identifier) == 2
+            and identifier[0] == DOMAIN
+            and isinstance(identifier[1], str)
+        ):
+            yield identifier[1]
 
 
 def _exclusively_owned(device, entry_id: str) -> bool:
@@ -121,9 +133,9 @@ def async_prepare_registries(
     entities = er.async_get(hass)
     registered = dr.async_entries_for_config_entry(devices, entry.entry_id)
     by_identifier = {
-        identifier: device
+        (DOMAIN, identifier): device
         for device in registered
-        for identifier in device.identifiers
+        for identifier in _haven_identifiers(device)
     }
     # Older HA registries match identifiers globally. Do not let get_or_create
     # attach this entry to, or change, another entry's namespaced device.
@@ -134,8 +146,8 @@ def async_prepare_registries(
     foreign_devices = {
         identifier: device.id
         for device in all_devices
-        for domain, identifier in device.identifiers
-        if domain == DOMAIN and not _exclusively_owned(device, entry.entry_id)
+        if not _exclusively_owned(device, entry.entry_id)
+        for identifier in _haven_identifiers(device)
     }
     conflicts: dict[TargetKey, str] = {}
     for coordinator in coordinators:
@@ -232,9 +244,7 @@ def async_prepare_registries(
             parent = devices.async_get(legacy_device.via_device_id)
             if location_id is None and parent is not None and parent.model == "Haven Controller/Location":
                 parent_ids = set()
-                for domain, value in parent.identifiers:
-                    if domain != DOMAIN:
-                        continue
+                for value in _haven_identifiers(parent):
                     if value.isascii() and value.isdecimal() and int(value) > 0:
                         parent_ids.add(int(value))
                     for coordinator in coordinators:
