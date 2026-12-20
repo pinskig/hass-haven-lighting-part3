@@ -134,7 +134,7 @@ async def test_group_inventory_reappearance_and_unload_keep_selector_identity(
     await async_drain_scheduled_work(hass)
     assert not coordinator._listeners
     before = len(haven_api.calls)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5, seconds=1))
     await async_drain_scheduled_work(hass)
     assert len(haven_api.calls) == before
     assert await hass.config_entries.async_setup(loaded_entry.entry_id)

@@ -218,8 +218,15 @@ async def test_empty_initial_inventory_still_discovers_later_targets(
     haven_api.zones.append(haven_api.zone(103, "First zone"))
     # With no entities, only the platform inventory listener can keep the real
     # coordinator timer alive. Exercise that timer instead of forcing a refresh.
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    before = len(haven_api.poll_calls)
+    now = dt_util.utcnow()
+    async_fire_time_changed(hass, now + timedelta(minutes=4))
     await async_drain_scheduled_work(hass)
+    assert len(haven_api.poll_calls) == before
+
+    async_fire_time_changed(hass, now + timedelta(minutes=5, seconds=1))
+    await async_drain_scheduled_work(hass)
+    assert len(haven_api.poll_calls) == before + 2
     assert hass.states.get(entity_for(hass, remote_id=103)) is not None
 
 

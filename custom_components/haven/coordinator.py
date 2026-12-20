@@ -16,7 +16,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import COMMAND_REFRESH_DELAY, DEFAULT_POLL_INTERVAL
+from .const import COMMAND_REFRESH_DELAY, DEFAULT_POLL_INTERVAL, MINIMUM_POLL_RETRY_DELAY
 from .havenlighting.devices.location import Location
 from .havenlighting.exceptions import ApiError, AuthenticationError
 from .havenlighting.models import LightState, TargetKey
@@ -100,9 +100,7 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
             )
             accounts = await async_get_account_store(self.hass)
             await accounts.async_flush()
-            delay = max(
-                DEFAULT_POLL_INTERVAL.total_seconds(), error.retry_after or 0
-            )
+            delay = max(MINIMUM_POLL_RETRY_DELAY, error.retry_after or 0)
             self.update_interval = timedelta(seconds=delay)
             failure = UpdateFailed(str(error))
             # Current HA honors this for setup and scheduled retries. Older

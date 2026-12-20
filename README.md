@@ -106,9 +106,9 @@ Use the Haven app to select or configure native patterns for now. Part 3 reports
 
 ### Shared updates
 
-One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every 60 seconds**. A healthy refresh makes **two GET requests**, retrieving the zone list and group list. Overlapping refreshes share the result instead of independently polling for every entity.
+One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every five minutes**. A healthy refresh makes **two GET requests**, retrieving the zone list and group list (about **24 background requests per hour** per coordinator). Overlapping refreshes share the result instead of independently polling for every entity.
 
-Successful commands update the addressed target's cached state and request a shared refresh after a **five-second debounce window**. That refresh lets related zones and groups catch up with the server. Network delays and provider cooldowns can extend the wait. Polling continues while lights are off or the inventory is empty so changes can still be discovered. Authentication, discovery, commands, and post-command refreshes add traffic beyond the normal background polling.
+Successful commands update the addressed target's cached state and request a shared refresh after a **five-second debounce window**. That refresh lets related zones and groups catch up with the server. Network delays and provider cooldowns can extend the wait. Polling continues while lights are off or the inventory is empty. Changes made outside Home Assistant may take about five minutes to show up. Authentication, discovery, commands, and post-command refreshes add traffic beyond the normal background polling.
 
 Light commands accept an empty successful HTTP response as an acknowledgment, including HTTP 200, 202, and 204. Acknowledgment updates the cached state; it does not prove the physical lights have finished changing. The scheduled inventory refresh reconciles the state reported by Haven. Version 1.0.13 also rejects an explicit JSON `success: false` in a command result object or top-level result list, even when HTTP itself succeeded. It does not infer a complete response schema from this field. Nonempty malformed responses remain errors, and authentication and inventory requests still require valid response data.
 
@@ -139,7 +139,7 @@ Authentication, token renewal, discovery, polling, and commands use the same req
 | HTTP 400 from sign-in | Stops automatic setup retries for an existing entry and asks for reauthentication; new setup stays on the sign-in form. A rejected request alone does not identify whether the cause is account details, account status, or an API requirement. Other endpoints' HTTP 400 responses remain ordinary API errors. |
 | Reload or restart | Preserves saved cooldown deadlines and escalation state. Closing a client does not clear the account budget. |
 
-Explicit refreshes and repeated setup attempts respect the same gate. Ordinary transport failures and rate-limit responses do not trigger blind command retries. These safeguards reduce avoidable traffic; they do not establish Haven's service quotas or coordinate requests made by other Home Assistant instances or the Haven app.
+The polling retry floor after a failed API refresh is still 60 seconds. Longer provider-directed waits and account cooldowns still take precedence. Explicit refreshes and repeated setup attempts respect the same gate. Ordinary transport failures and rate-limit responses do not trigger blind command retries. These safeguards reduce avoidable traffic; they do not establish Haven's service quotas or coordinate requests made by other Home Assistant instances or the Haven app.
 
 ## Automations
 
@@ -217,7 +217,7 @@ The light state is needed because scene reproduction skips a selector whose opti
 | Login or setup fails | Verify the account credentials. A temporary connection error can also mean a provider cooldown is active; repeated setup attempts and restarts respect the saved deadline. |
 | Sign-in is rejected with HTTP 400 | For an existing entry, version 1.0.9 opens a reauthentication prompt instead of retrying automatically. Check that the same account can sign in to the Haven Lighting app, then reauthenticate in Home Assistant. This status alone does not prove the password is wrong. |
 | Entities are missing | Confirm the targets are zones/groups in the account's default location. Allow the next successful refresh for new targets. Check logs for an ambiguous legacy identity or ownership conflict. |
-| Updates are delayed | Normal polling is about once per minute. Commands schedule a debounced refresh, and rate limits can postpone all account traffic. |
+| Updates are delayed | Normal polling is about once every five minutes. Commands schedule a debounced refresh, and rate limits can postpone all account traffic. |
 | Entities become unavailable | Check the logs for authentication, connection, payload-validation, or cooldown errors. Failed refreshes retain cached data; targets absent from a successful inventory remain unavailable. |
 | Credentials have expired | Complete the integration's reauthentication flow. |
 | Retired targets remain listed | Registry entries are preserved to protect customization and automation references. Remove permanently retired devices through Home Assistant when appropriate. |
@@ -305,7 +305,7 @@ Renamed the project and integration to **Haven Lighting Part 3**. Updated HACS n
 
 [PR #3](https://github.com/pinskig/hass-haven-lighting-part3/pull/3)
 
-Raised the early error-backoff ceiling from 80 to 300 seconds, classified rate-limit/timeout conditions for diagnostics, tracked consecutive successes, and reduced the interval gradually after recovery. Added logs for interval changes and user-activity resets. These adaptive intervals describe the historical implementation, not today's normal 60-second coordinator cadence.
+Raised the early error-backoff ceiling from 80 to 300 seconds, classified rate-limit/timeout conditions for diagnostics, tracked consecutive successes, and reduced the interval gradually after recovery. Added logs for interval changes and user-activity resets. These adaptive intervals describe the historical implementation, not the shared coordinator cadence used today.
 
 ### May 3, 2026 — First explicit cooldown gate
 
