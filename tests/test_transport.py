@@ -433,15 +433,15 @@ class TransportTests(unittest.TestCase):
 
         self.replies.extend([
             (409, {}, {}),
-            (409, {}, {"Retry-After": formatdate(self.clock.time() + 180, usegmt=True)}),
+            (409, {}, {"Retry-After": formatdate(self.clock.time() + 2700, usegmt=True)}),
             (200, {"fresh": True}, {}),
         ])
         with self.assertRaises(ApiError) as command:
             credentials.make_request("POST", "/Commands/On", json={"id": 1})
         self.assertEqual(command.exception.code, 409)
-        self.assertEqual(command.exception.retry_after, 60)
+        self.assertEqual(command.exception.retry_after, 900)
         self.assertFalse(command.exception.rate_limited_locally)
-        self.clock.advance(59)
+        self.clock.advance(899)
         with self.assertRaises(ApiError) as early:
             self.credentials(gate).make_request("GET", "/LightAndZones/OrderedList/1")
         self.assertEqual(early.exception.code, 409)
@@ -451,13 +451,13 @@ class TransportTests(unittest.TestCase):
         self.clock.advance(1)
         with self.assertRaises(ApiError) as repeat:
             credentials.make_request("GET", "/LightAndZones/OrderedList/1")
-        self.assertEqual(repeat.exception.retry_after, 120)
+        self.assertEqual(repeat.exception.retry_after, 1800)
         self.assertEqual(gate.snapshot()["consecutive_429"], 1)
 
         restored = RequestGate(min_request_interval=0)
         self.assertTrue(restored.restore(gate.snapshot()))
-        self.assertEqual(restored.rate_limit_remaining, 120)
-        self.clock.advance(119)
+        self.assertEqual(restored.rate_limit_remaining, 1800)
+        self.clock.advance(1799)
         with self.assertRaises(ApiError) as blocked:
             credentials.make_request("POST", "/Commands/Off", json={"id": 1})
         self.assertTrue(blocked.exception.rate_limited_locally)
@@ -474,11 +474,11 @@ class TransportTests(unittest.TestCase):
     def test_409_honors_longer_numeric_retry_after(self):
         gate = RequestGate(min_request_interval=0)
         credentials = self.credentials(gate)
-        self.replies.append((409, {}, {"Retry-After": "600"}))
+        self.replies.append((409, {}, {"Retry-After": "1200"}))
         with self.assertRaises(ApiError) as raised:
             credentials.make_request("GET", "/LightAndZones/OrderedList/1")
-        self.assertEqual(raised.exception.retry_after, 600)
-        self.assertEqual(gate.rate_limit_remaining, 600)
+        self.assertEqual(raised.exception.retry_after, 1200)
+        self.assertEqual(gate.rate_limit_remaining, 1200)
         self.assertEqual(gate.snapshot()["consecutive_429"], 0)
 
     def test_503_honors_retry_after_without_escalating_429(self):

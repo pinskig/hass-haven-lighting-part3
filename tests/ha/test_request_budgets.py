@@ -67,7 +67,8 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
     """Return real Response objects and observe actual session/pool closure."""
     transport = SimpleNamespace(
         calls=[], login_calls=[], login_status=200, login_retry_after=None,
-        command_status=None, command_success_status=200, command_response_body=None,
+        command_status=None, command_retry_after=3600, command_success_status=200,
+        command_response_body=None,
         closed_sessions=[], closed_adapters=[],
     )
 
@@ -100,7 +101,7 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
                 "defaultLocationId": LOCATION_ID, "firstName": "Test", "lastName": "Account"
             }, url)
         if path.startswith("/Commands/") and transport.command_status is not None:
-            return response(transport.command_status, {}, url, retry_after=3600)
+            return response(transport.command_status, {}, url, retry_after=transport.command_retry_after)
         data = haven_api.make_request(method, path, **kwargs)
         if path.startswith("/Commands/"):
             # The provider may apply a command before its reply is decoded.
@@ -176,7 +177,8 @@ async def test_conflicting_ha_command_waits_for_fresh_poll_without_replay(
     entity_id = entity_for(hass)
     coordinator = hass.data["haven"][context.entry.entry_id]["coordinators"][0]
     start = len(budget_transport.calls)
-    await throttle_command(hass, context, budget_transport, 409)
+    budget_transport.command_retry_after = None
+    await throttle_command(hass, context, budget_transport, 409, expected_delay=900)
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
             "light", "turn_off", {"entity_id": entity_id}, blocking=True
@@ -189,12 +191,12 @@ async def test_conflicting_ha_command_waits_for_fresh_poll_without_replay(
     await async_drain_scheduled_work(hass)
     assert len(budget_transport.calls) == start + 1
     assert hass.states.get(entity_id).state == "unavailable"
-    assert coordinator.update_interval == timedelta(seconds=3594)
+    assert coordinator.update_interval == timedelta(seconds=894)
 
     budget_transport.command_status = None
-    gate_clock.wall += 3600
-    gate_clock.monotonic += 3600
-    async_fire_time_changed(hass, now + timedelta(seconds=3606))
+    gate_clock.wall += 895
+    gate_clock.monotonic += 895
+    async_fire_time_changed(hass, now + timedelta(seconds=901))
     await async_drain_scheduled_work(hass)
     assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
         ("POST", "/Commands/On"),
@@ -205,7 +207,7 @@ async def test_conflicting_ha_command_waits_for_fresh_poll_without_replay(
     assert coordinator.update_interval == timedelta(minutes=5)
 
 
-async def throttle_command(hass, context, transport, status):
+async def throttle_command(hass, context, transport, status, *, expected_delay=3600):
     transport.command_status = status
     before = len(transport.calls)
     with pytest.raises(HomeAssistantError):
@@ -213,7 +215,7 @@ async def throttle_command(hass, context, transport, status):
             "light", "turn_on", {"entity_id": entity_for(hass)}, blocking=True
         )
     assert len(transport.calls) == before + 1
-    assert context.gate.rate_limit_remaining == 3600
+    assert context.gate.rate_limit_remaining == expected_delay
     await context.accounts.async_flush()
 
 

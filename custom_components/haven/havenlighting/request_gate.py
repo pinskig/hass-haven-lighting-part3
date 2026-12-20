@@ -22,7 +22,7 @@ class RequestGate:
 
     DEFAULT_REQUEST_INTERVAL = 1.0
     RATE_LIMIT_BACKOFF_STEPS = (60, 300, 900)
-    CONFLICT_RETRY_FLOOR = 60
+    CONFLICT_RETRY_FLOOR = 15 * 60
     STABLE_SUCCESS_THRESHOLD = 3
     # Latest representable UTC timestamp (9999-12-31). This bounds malformed
     # persistence and extreme provider values without shortening normal delays.
