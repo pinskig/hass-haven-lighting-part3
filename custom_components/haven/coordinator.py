@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import copy_context
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 import time
 
@@ -22,6 +22,7 @@ from .havenlighting.exceptions import ApiError, AuthenticationError
 from .havenlighting.models import LightState, TargetKey
 from .havenlighting.request_context import get_request_trace, new_request_trace, request_trace
 from .havenlighting.version import INTEGRATION_VERSION
+from .local_status import diagnostic_error
 from .runtime import async_get_account_store
 from .trace import (
     command_description, sanitize_action_description, state_description, target_reference,
@@ -39,6 +40,8 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
         self.location = location
         self.account_id = account_id
         self._unloaded = False
+        self.last_inventory_success: datetime | None = None
+        self.last_diagnostic_error: dict | None = None
         self._refresh_lock = asyncio.Lock()
         self._refresh_generation = 0
         self._last_refresh_error: BaseException | None = None
@@ -95,11 +98,13 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
                     copy_context().run, self.location.refresh_and_snapshot, True
                 )
         except AuthenticationError as error:
+            self.last_diagnostic_error = diagnostic_error(error, "inventory")
             _LOGGER.debug("Haven poll: phase=failed trace=%s category=authentication", trace_id)
             raise ConfigEntryAuthFailed(
                 "Haven authentication expired; check the integration credentials"
             ) from error
         except ApiError as error:
+            self.last_diagnostic_error = diagnostic_error(error, "inventory")
             _LOGGER.debug(
                 "Haven poll: phase=failed trace=%s category=api status=%s local_cooldown=%s",
                 trace_id, error.code, error.rate_limited_locally,
@@ -113,7 +118,11 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
             # enforces cooldowns during setup and on older HA versions too.
             failure.retry_after = delay
             raise failure from error
+        except Exception as error:
+            self.last_diagnostic_error = diagnostic_error(error, "inventory")
+            raise
 
+        self.last_inventory_success = datetime.now(timezone.utc)
         self.update_interval = DEFAULT_POLL_INTERVAL
         if _LOGGER.isEnabledFor(logging.DEBUG):
             for key in previous.keys() | data.keys():
@@ -173,6 +182,7 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
                 try:
                     data = worker.result()
                 except (ApiError, AuthenticationError) as error:
+                    self.last_diagnostic_error = diagnostic_error(error, "command")
                     # Acknowledgments permit optimistic state, not confirmation
                     # of physical device state. Keep accepted partial changes.
                     data = self.location.snapshot

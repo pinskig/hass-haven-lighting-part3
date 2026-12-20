@@ -297,6 +297,13 @@ async def test_active_budget_survives_real_entry_reload_without_http(
     await hass.async_block_till_done()
     assert context.entry.state is config_entries.ConfigEntryState.SETUP_RETRY
     assert len(budget_transport.calls) == before
+    from custom_components.haven.diagnostics import async_get_config_entry_diagnostics
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, context.entry)
+    assert diagnostics["in_cooldown"] is True
+    assert diagnostics["cooldown_http_status"] == status
+    assert diagnostics["last_successful_inventory_read"] is None
+    assert len(budget_transport.calls) == before
     replacement = real_clients.clients[-1]
     assert replacement is not context.client
     assert replacement.request_gate is context.gate
@@ -691,3 +698,63 @@ async def test_unchanged_command_failure_does_not_bypass_cooldown(
         ("POST", "/Commands/On"), ("POST", "/Commands/SetColor"),
     ]
     assert context.gate.snapshot()["retry_at"] == retry_at
+
+
+async def test_local_cooldown_status_and_native_diagnostics_never_call_haven(
+    hass, real_loaded_entry, budget_transport, gate_clock
+):
+    """Use the same entity state and native diagnostics hook as Home Assistant."""
+    from custom_components.haven.diagnostics import async_get_config_entry_diagnostics
+    from custom_components.haven.havenlighting.version import INTEGRATION_VERSION
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    context = real_loaded_entry
+    [sensor] = hass.states.async_all("binary_sensor")
+    sensor_id = sensor.entity_id
+
+    async def update_sensor():
+        await hass.services.async_call(
+            "homeassistant", "update_entity", {"entity_id": sensor_id}, blocking=True
+        )
+        return hass.states.get(sensor_id)
+
+    assert sensor.state == "off"
+    before = len(budget_transport.calls)
+    healthy = await async_get_config_entry_diagnostics(hass, context.entry)
+    assert healthy["integration_version"] == INTEGRATION_VERSION
+    assert healthy["last_successful_inventory_read"]
+    assert healthy["last_error"] is None
+    assert len(budget_transport.calls) == before
+
+    budget_transport.command_retry_after = None
+    await throttle_command(hass, context, budget_transport, 429, expected_delay=900)
+    cooldown = await async_get_config_entry_diagnostics(hass, context.entry)
+    assert cooldown["in_cooldown"] is True
+    assert cooldown["last_error"]["category"] == "rate_limited"
+    assert cooldown["last_error"]["source"] == "command"
+    assert cooldown["cooldown_http_status"] == 429
+    assert cooldown["next_eligible_provider_request"] == dt_util.utc_from_timestamp(
+        gate_clock.wall + 900
+    ).isoformat()
+    assert cooldown["last_successful_inventory_read"] == healthy["last_successful_inventory_read"]
+    assert set(cooldown) == {
+        "integration_version", "in_cooldown", "cooldown_http_status",
+        "next_eligible_provider_request", "last_successful_inventory_read", "last_error",
+    }
+    assert set(cooldown["last_error"]) == {"category", "source", "at"}
+    assert "test-password" not in json.dumps(cooldown)
+    assert "test@example.invalid" not in json.dumps(cooldown)
+    sensor = await update_sensor()
+    assert sensor.state == "on"
+    assert sensor.attributes["next_eligible_provider_request"] == cooldown["next_eligible_provider_request"]
+    assert len(budget_transport.calls) == before + 1
+
+    # Expire the local gate without firing HA's provider polling timer.
+    gate_clock.wall += 900
+    gate_clock.monotonic += 900
+    assert (await update_sensor()).state == "off"
+    expired = await async_get_config_entry_diagnostics(hass, context.entry)
+    assert expired["next_eligible_provider_request"] is None
+    assert expired["last_successful_inventory_read"] == healthy["last_successful_inventory_read"]
+    assert len(budget_transport.calls) == before + 1
