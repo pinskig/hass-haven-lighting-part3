@@ -29,6 +29,19 @@
       "reauth_entry_missing": "The Haven integration entry no longer exists."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Haven polling options",
+        "data": {
+          "solar_polling": "Solar-aware background polling"
+        },
+        "data_description": {
+          "solar_polling": "Poll every 5 minutes at night and around sunrise and sunset, and up to every 15 minutes in full daylight."
+        }
+      }
+    }
+  },
   "entity": {
     "select": {
       "white_temperature": {

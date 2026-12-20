@@ -44,6 +44,7 @@ class UpdateFailed(HomeAssistantError):
 class ConfigEntry:
     def __init__(self):
         self.entry_id = "test-entry"
+        self.options = {}
         self.data = {"email": "test@example.invalid", "password": "test-password"}
 
 
@@ -222,6 +223,7 @@ def framework_modules():
             setattr(modules[parent], attribute, module)
     modules["homeassistant.config_entries"].ConfigEntry = ConfigEntry
     modules["homeassistant.config_entries"].ConfigFlow = ConfigFlow
+    modules["homeassistant.config_entries"].OptionsFlow = ConfigFlow
     modules["homeassistant.const"].Platform = SimpleNamespace(LIGHT="light", SELECT="select", BINARY_SENSOR="binary_sensor")
     modules["homeassistant.const"].CONF_EMAIL = "email"
     modules["homeassistant.const"].CONF_PASSWORD = "password"

@@ -25,6 +25,19 @@ def diagnostic_error(error: Exception, source: str) -> dict:
     return {"category": category, "source": source, "at": datetime.now(timezone.utc)}
 
 
+def _controller_health(location) -> dict:
+    """Separate last observations from health on the latest accepted refresh."""
+    health, is_latest = location.controller_health
+    counts = (
+        {"total": health.total, "connected": health.connected, "synced": health.synced,
+         "observed_at": health.observed_at.isoformat()} if health else None
+    )
+    return {
+        "latest_inventory_read": counts if is_latest else None,
+        "last_observed": counts if not is_latest else None,
+    }
+
+
 async def async_local_status(hass, entry) -> dict:
     """Read only stored and in-memory status; never call or schedule Haven."""
     runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
@@ -42,6 +55,7 @@ async def async_local_status(hass, entry) -> dict:
     retry_at = budget["retry_at"]
     return {
         "integration_version": INTEGRATION_VERSION,
+        "controller_health": [_controller_health(c.location) for c in coordinators],
         "in_cooldown": retry_at is not None,
         "cooldown_http_status": budget["status"],
         "next_eligible_provider_request": (

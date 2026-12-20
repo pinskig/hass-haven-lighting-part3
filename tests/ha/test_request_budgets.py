@@ -8,6 +8,7 @@ files so restoration is checked against serialized data, not a mocked load.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import json
 from math import ceil
@@ -111,6 +112,11 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
         if path.startswith("/Commands/") and transport.command_status is not None:
             return response(transport.command_status, {}, url, retry_after=transport.command_retry_after)
         data = haven_api.make_request(method, path, **kwargs)
+        if (
+            transport.use_summary == "mismatch"
+            and path.startswith("/Location/InformationSummaryWithAllZonesGroup/")
+        ):
+            data["zones"] = []
         if path.startswith("/Commands/"):
             # The provider may apply a command before its reply is decoded.
             return response(
@@ -155,7 +161,7 @@ def real_clients(monkeypatch, budget_transport):
 
 
 @pytest.fixture
-async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clients, request):
+async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clients, request, haven_api):
     from custom_components.haven.runtime import async_get_account_store
 
     accounts = await async_get_account_store(hass)
@@ -164,6 +170,10 @@ async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clie
     # these persistence tests; cooldown calculation and enforcement are intact.
     gate.min_request_interval = 0
     budget_transport.use_summary = getattr(request, "param", False)
+    if budget_transport.use_summary:
+        haven_api.controller_counts = {
+            "controllersCount": 3, "controllersConnectedCount": 2, "controllersSyncedCount": 1,
+        }
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert real_clients.clients[-1].is_authenticated
@@ -747,7 +757,11 @@ async def test_local_cooldown_status_and_native_diagnostics_never_call_haven(
     assert set(cooldown) == {
         "integration_version", "in_cooldown", "cooldown_http_status",
         "next_eligible_provider_request", "last_successful_inventory_read", "last_error",
+        "controller_health",
     }
+    assert cooldown["controller_health"] == [
+        {"latest_inventory_read": None, "last_observed": None}
+    ]
     assert set(cooldown["last_error"]) == {"category", "source", "at"}
     assert "test-password" not in json.dumps(cooldown)
     assert "test@example.invalid" not in json.dumps(cooldown)
@@ -823,3 +837,124 @@ async def test_real_ha_summary_propagates_read_only_native_pattern_rate(
     assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
         ("GET", inventory), ("GET", inventory),
     ]
+
+@pytest.mark.parametrize("real_loaded_entry", [True, "mismatch"], indirect=True)
+async def test_controller_health_is_read_only_and_fallback_never_shows_current_counts(
+    hass, real_loaded_entry, budget_transport, haven_api
+):
+    """Inspect the real diagnostics hook and cooldown sensor on both inventory routes."""
+    from homeassistant.setup import async_setup_component
+    from custom_components.haven.diagnostics import async_get_config_entry_diagnostics
+    from custom_components.haven.havenlighting.summary_inventory import SUMMARY_ENDPOINT
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    entry = real_loaded_entry.entry
+    latest = budget_transport.use_summary is True
+    active_key = "latest_inventory_read" if latest else "last_observed"
+    inactive_key = "last_observed" if latest else "latest_inventory_read"
+    coordinator = hass.data["haven"][entry.entry_id]["coordinators"][0]
+    before = len(budget_transport.calls)
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    [first] = diagnostics["controller_health"]
+    assert first[inactive_key] is None
+    observed = first[active_key]
+    assert {k: observed[k] for k in ("total", "connected", "synced")} == {
+        "total": 3, "connected": 2, "synced": 1,
+    }
+    assert dt_util.parse_datetime(observed["observed_at"]) is not None
+    [sensor] = hass.states.async_all("binary_sensor")
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": sensor.entity_id}, blocking=True,
+    )
+    assert list(hass.states.get(sensor.entity_id).attributes["controller_health"]) == [first]
+    assert len(budget_transport.calls) == before
+
+    haven_api.controller_counts["controllersSyncedCount"] = 3
+    await coordinator.async_refresh()
+    [second] = (await async_get_config_entry_diagnostics(hass, entry))["controller_health"]
+    assert second[inactive_key] is None
+    assert second[active_key]["synced"] == (3 if latest else 1)
+    if not latest:
+        assert second == first
+    assert [(method, path) for _, method, path in budget_transport.calls[before:]] == (
+        [("GET", f"{SUMMARY_ENDPOINT}/{LOCATION_ID}")] if latest else [
+            ("GET", f"/LightAndZones/OrderedList/{LOCATION_ID}"),
+            ("GET", f"/Group/AllGroupsByLocation/{LOCATION_ID}"),
+        ]
+    )
+    if latest:
+        # A missing count does not wipe inventory or present the earlier count
+        # as fresh. Retain only its historical timestamp and values.
+        del haven_api.controller_counts["controllersConnectedCount"]
+        await coordinator.async_refresh()
+        [invalid] = (await async_get_config_entry_diagnostics(hass, entry))["controller_health"]
+        assert invalid["latest_inventory_read"] is None
+        assert invalid["last_observed"] == second["latest_inventory_read"]
+        assert len(budget_transport.calls) == before + 2
+
+
+@pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
+async def test_command_readback_reanchors_ordinary_poll_but_failure_and_status_reads_do_not(
+    hass, real_loaded_entry, budget_transport, gate_clock, monkeypatch,
+):
+    """Drive real service calls and HA timers, without sleeping or using the network."""
+    from homeassistant.setup import async_setup_component
+    from custom_components.haven.diagnostics import async_get_config_entry_diagnostics
+    from custom_components.haven.havenlighting.summary_inventory import SUMMARY_ENDPOINT
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    entry = real_loaded_entry.entry
+    light = entity_for(hass)
+    [sensor] = hass.states.async_all("binary_sensor")
+    inventory = f"{SUMMARY_ENDPOINT}/{LOCATION_ID}"
+    offset = 0
+    actual_loop_time = hass.loop.time
+    monkeypatch.setattr(hass.loop, "time", lambda: actual_loop_time() + offset)
+
+    async def advance(seconds):
+        nonlocal offset
+        offset += seconds
+        gate_clock.wall += seconds
+        gate_clock.monotonic += seconds
+        # Let the real event loop promote due handles and await resulting jobs.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await async_drain_scheduled_work(hass)
+
+    beginning = len(budget_transport.calls)
+
+    def calls():
+        return [(method, path) for _, method, path in budget_transport.calls[beginning:]]
+
+    await advance(100)
+    budget_transport.command_status = 400
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("light", "turn_on", {"entity_id": light}, blocking=True)
+    await async_get_config_entry_diagnostics(hass, entry)
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": sensor.entity_id}, blocking=True,
+    )
+    assert calls() == [("POST", "/Commands/On")]
+    await advance(195)
+    assert calls() == [("POST", "/Commands/On")]
+    await advance(7)
+    assert calls() == [("POST", "/Commands/On"), ("GET", inventory)]
+
+    await advance(98)
+    budget_transport.command_status = None
+    await hass.services.async_call("light", "turn_on", {"entity_id": light}, blocking=True)
+    assert calls()[-1:] == [("POST", "/Commands/On")]
+    await advance(4)
+    assert calls()[-1:] == [("POST", "/Commands/On")]
+    await advance(8)
+    assert calls() == [
+        ("POST", "/Commands/On"), ("GET", inventory),
+        ("POST", "/Commands/On"), ("GET", inventory),
+    ]
+
+    # We delivered the debounced read at t=412. The successful command at
+    # t=400 cannot set the final ordinary deadline; a poll at t=700 is early.
+    await advance(292)
+    assert len(calls()) == 4
+    await advance(10)
+    assert calls()[4:] == [("GET", inventory)]
