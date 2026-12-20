@@ -6,6 +6,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 import logging
 import math
+import re
 import time
 from typing import Any
 import uuid
@@ -167,7 +168,7 @@ class Credentials:
                         code=400,
                     ) from error
                 raise
-            self._update_credentials(response, preserve_refresh_token=False)
+            self._update_credentials(response)
             logger.debug("Haven authentication succeeded")
             return True
 
@@ -182,19 +183,20 @@ class Credentials:
                 json={"refreshToken": self._refresh_token, "userId": self._user_id},
                 auth_required=False,
             )
-            self._update_credentials(response)
+            self._update_credentials(response, is_refresh=True)
             return True
 
     def _update_credentials(
-        self, data: dict[str, Any], *, preserve_refresh_token: bool = True
+        self, data: dict[str, Any], *, is_refresh: bool = False
     ) -> None:
         """Validate all fields before replacing working credentials."""
         if not isinstance(data, dict):
             raise ApiError("Invalid authentication response: expected an object")
         token = data.get("token")
         user_id = data.get("id")
-        if not isinstance(token, str) or not token.strip():
-            raise ApiError("Invalid authentication response: missing token")
+        # Only visible ASCII is safe in the bearer token sent in HTTP headers.
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+            raise ApiError("Invalid authentication response: invalid access token")
         if (
             isinstance(user_id, bool)
             or not isinstance(user_id, (int, str))
@@ -205,10 +207,11 @@ class Credentials:
         if isinstance(user_id, str):
             user_id = user_id.strip()
 
-        previous_refresh = (
-            self._refresh_token
-            if preserve_refresh_token and str(user_id) == self.account_id else None
-        )
+        # A 401 retry must still target the account that issued the request.
+        if is_refresh and str(user_id) != self.account_id:
+            raise AuthenticationError("Haven token refresh returned a different account")
+
+        previous_refresh = self._refresh_token if is_refresh else None
         refresh_token = data.get("refreshToken", previous_refresh)
         if "refreshToken" in data and (
             not isinstance(refresh_token, str) or not refresh_token.strip()
@@ -361,7 +364,7 @@ class Credentials:
                     data = response.json()
                 self._gate.record_success()
                 return data
-            except requests.exceptions.JSONDecodeError as error:
+            except requests.exceptions.JSONDecodeError:
                 self._gate.record_error()
                 status = response.status_code if response is not None else None
                 detail = (
@@ -372,11 +375,17 @@ class Credentials:
                     f"Haven API returned {detail} for {_request_endpoint_family(path)} "
                     f"(HTTP {status})",
                     code=status,
-                ) from error
+                ) from None
             except requests.exceptions.RequestException as error:
                 self._gate.record_error()
                 status = response.status_code if response is not None else None
-                raise ApiError(f"Request failed: {error}", code=status) from error
+                # Requests exceptions can include entire headers or URLs, even
+                # in the chained traceback of an otherwise sanitized error.
+                detail = f"HTTP {status}" if status is not None else type(error).__name__
+                raise ApiError(
+                    f"Haven request failed for {_request_endpoint_family(path)} ({detail})",
+                    code=status,
+                ) from None
             finally:
                 if response is not None:
                     response.close()

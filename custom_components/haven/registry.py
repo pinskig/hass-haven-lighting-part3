@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -17,6 +17,8 @@ from .havenlighting.models import LightState, TargetKey
 
 _LOGGER = logging.getLogger(__name__)
 _LEGACY_PREFIX = "haven_light_"
+WHITE_TEMPERATURE_SUFFIX = "white_temperature"
+COLOR_PRESET_SUFFIX = "color_preset"
 
 
 def entity_unique_id(account_id: str, key: TargetKey) -> str:
@@ -34,17 +36,86 @@ def _exclusively_owned(device, entry_id: str) -> bool:
     return device.config_entries == {entry_id}
 
 
+def _foreign_entity(entities: er.EntityRegistry, entry_id: str, unique_id: str) -> str | None:
+    """Check every entity that will be registered, including detached selectors."""
+    for domain, uid in (
+        ("light", unique_id),
+        ("select", f"{unique_id}:{WHITE_TEMPERATURE_SUFFIX}"),
+        ("select", f"{unique_id}:{COLOR_PRESET_SUFFIX}"),
+    ):
+        entity_id = entities.async_get_entity_id(domain, DOMAIN, uid)
+        if entity_id and entities.async_get(entity_id).config_entry_id not in (None, entry_id):
+            return entity_id
+    return None
+
+
+@callback
+def async_watch_inventory(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: HavenCoordinator,
+    add_targets: Callable[[list[TargetKey]], None],
+) -> None:
+    """Discover safe additions for one platform, retrying blocked targets on release."""
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    warned = runtime.setdefault("registry_warnings", set())
+    known: set[TargetKey] = set()
+    blocked: dict[TargetKey, str] = {}
+    listening = False
+
+    @callback
+    def registry_changed(event) -> None:
+        # Equal polls suppress coordinator notifications. A registry edit can
+        # therefore be the only signal that the owner released this target.
+        data = event.data
+        if blocked and any(
+            data.get(field) in blocked.values()
+            for field in ("device_id", "entity_id", "old_entity_id")
+        ):
+            blocked.clear()
+            add_new_entities()
+
+    @callback
+    def add_new_entities() -> None:
+        nonlocal listening
+        if not coordinator.last_update_success:
+            return
+        added = (coordinator.data or {}).keys() - known - blocked.keys()
+        if not added:
+            return
+        conflicts = async_prepare_registries(
+            hass, entry, [coordinator], warned, new_targets=added
+        )
+        if conflicts:
+            blocked.update(conflicts)
+            if not listening:
+                for event in (dr.EVENT_DEVICE_REGISTRY_UPDATED, er.EVENT_ENTITY_REGISTRY_UPDATED):
+                    entry.async_on_unload(hass.bus.async_listen(event, registry_changed))
+                listening = True
+            added.difference_update(conflicts)
+        if added:
+            known.update(added)
+            add_targets(sorted(added, key=lambda key: (key.kind, key.remote_id)))
+
+    entry.async_on_unload(coordinator.async_add_listener(add_new_entities))
+    add_new_entities()
+
+
 @callback
 def async_prepare_registries(
     hass: HomeAssistant,
     entry: ConfigEntry,
     coordinators: list[HavenCoordinator],
     warned: set[str],
-) -> None:
+    *,
+    new_targets: set[TargetKey] | None = None,
+) -> dict[TargetKey, str]:
     """Preserve registry IDs and customization where legacy identity is known.
 
     Missing targets stay in the registry. Ambiguous legacy identities stay
     unavailable instead of being silently redirected to a different target.
+    Setup fails before any mutation. At runtime, return the conflicting
+    registry IDs and prepare only the safe additions.
     """
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
@@ -54,35 +125,51 @@ def async_prepare_registries(
         for device in registered
         for identifier in device.identifiers
     }
-    wanted_identifiers = {
-        (DOMAIN, location_identifier(coordinator.account_id, coordinator.location.location_id))
-        for coordinator in coordinators
-    } | {
-        (DOMAIN, entity_unique_id(coordinator.account_id, key))
-        for coordinator in coordinators
-        for key in (coordinator.data or {})
-    }
     # Older HA registries match identifiers globally. Do not let get_or_create
     # attach this entry to, or change, another entry's namespaced device.
     all_devices = devices.devices
     # Older HA exposes a mapping; current HA iterates device entries directly.
     if isinstance(all_devices, Mapping):
         all_devices = all_devices.values()
-    for device in all_devices:
-        if device.identifiers & wanted_identifiers and not _exclusively_owned(device, entry.entry_id):
-            raise ConfigEntryError(
-                "Another entry already owns these Haven devices; resolve the duplicate account entry"
-            )
+    foreign_devices = {
+        identifier: device.id
+        for device in all_devices
+        for domain, identifier in device.identifiers
+        if domain == DOMAIN and not _exclusively_owned(device, entry.entry_id)
+    }
+    conflicts: dict[TargetKey, str] = {}
     for coordinator in coordinators:
+        parent_conflict = foreign_devices.get(
+            location_identifier(coordinator.account_id, coordinator.location.location_id)
+        )
+        if parent_conflict and new_targets is None:
+            raise ConfigEntryError(
+                "Another entry already owns this Haven controller; resolve the duplicate account entry"
+            )
         for key in (coordinator.data or {}):
+            if new_targets is not None and key not in new_targets:
+                continue
             unique_id = entity_unique_id(coordinator.account_id, key)
-            registered_id = entities.async_get_entity_id("light", DOMAIN, unique_id)
-            if registered_id is not None:
-                registered_entity = entities.async_get(registered_id)
-                if registered_entity.config_entry_id not in (None, entry.entry_id):
-                    raise ConfigEntryError(
-                        "Another entry already owns these Haven entities; resolve the duplicate account entry"
-                    )
+            conflict = (
+                parent_conflict or foreign_devices.get(unique_id)
+                or _foreign_entity(entities, entry.entry_id, unique_id)
+            )
+            if not conflict:
+                continue
+            if new_targets is None:
+                raise ConfigEntryError(
+                    "Another entry already owns this Haven target; resolve the duplicate account entry"
+                )
+            conflicts[key] = conflict
+            if conflict not in warned:
+                _LOGGER.warning(
+                    "Skipping Haven discovery for a target owned by another entry (%s). "
+                    "Resolve the registry conflict to enable discovery", conflict,
+                )
+                warned.add(conflict)
+
+    if new_targets is not None and not new_targets.difference(conflicts):
+        return conflicts
     parents: dict[int, str] = {}
     parent_locations: dict[str, int] = {}
     targets: dict[TargetKey, tuple[HavenCoordinator, LightState]] = {}
@@ -117,6 +204,8 @@ def async_prepare_registries(
         if legacy is not None and legacy.model == "Haven Controller/Location":
             parent_locations[legacy.id] = location.location_id
         for key, state in (coordinator.data or {}).items():
+            if new_targets is not None and (key not in new_targets or key in conflicts):
+                continue
             targets[key] = (coordinator, state)
             by_remote_id[key.remote_id].append(key)
 
@@ -248,3 +337,4 @@ def async_prepare_registries(
             entities.async_update_entity(
                 entity.entity_id, new_unique_id=unique_id, device_id=device.id
             )
+    return conflicts

@@ -1,6 +1,8 @@
 """Exercise real HA service routing, debouncing, config flows, and unloads."""
 
+import asyncio
 from datetime import timedelta
+import threading
 
 import pytest
 
@@ -11,6 +13,81 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from conftest import async_drain_scheduled_work
 from test_entities import entity_for
+
+
+@pytest.mark.parametrize("outcome", ["accepted", "partial", "unload"])
+async def test_cancel_in_flight_keeps_acknowledged_state_without_replay(
+    hass, loaded_entry, haven_api, monkeypatch, outcome
+):
+    from custom_components.haven.havenlighting.exceptions import ApiError
+
+    entity_id = entity_for(hass)
+    coordinator = hass.data["haven"][loaded_entry.entry_id]["coordinators"][0]
+    data = {"entity_id": entity_id}
+    if outcome == "partial":
+        # An earlier successful command already scheduled a reconciliation.
+        await hass.services.async_call("light", "turn_off", data.copy(), blocking=True)
+        data.update(brightness=204, color_temp_kelvin=4400)
+    before = len(haven_api.poll_calls)
+    in_flight = asyncio.Event()
+    release = threading.Event()
+    request = haven_api.make_request
+
+    def hold_reply(method, path, **kwargs):
+        if path in ("/Commands/On", "/Commands/SetColor"):
+            hass.loop.call_soon_threadsafe(in_flight.set)
+            assert release.wait(10)
+            if outcome == "partial":
+                raise ApiError("Color rejected")
+        return request(method, path, **kwargs)
+
+    monkeypatch.setattr(haven_api, "make_request", hold_reply)
+    command = asyncio.create_task(
+        hass.services.async_call("light", "turn_on", data, blocking=True)
+    )
+    try:
+        await asyncio.wait_for(in_flight.wait(), 5)
+        for _ in range(2):
+            command.cancel()
+            await asyncio.sleep(0)
+            assert not command.done()
+        if outcome == "unload":
+            assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    finally:
+        release.set()
+        await asyncio.gather(command, return_exceptions=True)
+    assert command.cancelled()
+    if outcome == "unload":
+        assert loaded_entry.entry_id not in hass.data["haven"]
+        assert not next(iter(coordinator.data.values())).is_on
+    else:
+        state = hass.states.get(entity_id)
+        assert state.state == "on"
+        if outcome == "partial":
+            assert state.attributes["brightness"] == 204
+            assert state.attributes["color_temp_kelvin"] == 2700
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await async_drain_scheduled_work(hass)
+    assert len(haven_api.poll_calls) == before + (0 if outcome == "unload" else 2)
+    expected = ["/Commands/Off", "/Commands/Brightness"] if outcome == "partial" else ["/Commands/On"]
+    assert [path for _, path, _ in haven_api.command_calls] == expected
+    if outcome != "unload":
+        await hass.services.async_call("light", "toggle", {"entity_id": entity_id}, blocking=True)
+        assert haven_api.command_calls[-1][1] == "/Commands/Off"
+
+
+async def test_cancel_while_waiting_for_command_lock_sends_nothing(hass, loaded_entry, haven_api):
+    coordinator = hass.data["haven"][loaded_entry.entry_id]["coordinators"][0]
+    async with coordinator._refresh_lock:
+        command = asyncio.create_task(coordinator.async_send_commands(
+            next(iter(coordinator.data)), [("turn_on", ())]
+        ))
+        await asyncio.sleep(0)
+        command.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await command
+    assert not haven_api.command_calls
 
 
 async def test_real_debouncer_coalesces_command_burst(hass, loaded_entry, haven_api):

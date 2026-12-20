@@ -30,7 +30,7 @@ from .const import DOMAIN
 from .coordinator import HavenCoordinator
 from .havenlighting.models import LightState, TargetKey
 from .havenlighting.request_context import new_request_trace, request_trace
-from .registry import async_prepare_registries, entity_unique_id
+from .registry import async_watch_inventory, entity_unique_id
 from .trace import action_description, target_reference
 
 try:
@@ -52,36 +52,14 @@ async def async_setup_entry(
 ) -> None:
     """Add newly discovered targets while retaining missing registry entries."""
     coordinators: list[HavenCoordinator] = hass.data[DOMAIN][config_entry.entry_id]["coordinators"]
-    if not coordinators:
-        return
-
-    warned: set[str] = set()
-    async_prepare_registries(hass, config_entry, coordinators, warned)
-
-    def watch_inventory(coordinator: HavenCoordinator) -> None:
-        known: set[TargetKey] = set()
-
-        @callback
-        def add_new_entities() -> None:
-            if not coordinator.last_update_success:
-                return
-            current = coordinator.data or {}
-            added = current.keys() - known
-            if not added:
-                return
-            # Reappearing legacy targets can be migrated when they are first
-            # observed, even if the initial inventory was empty or incomplete.
-            async_prepare_registries(hass, config_entry, coordinators, warned)
-            keys = sorted(added, key=lambda key: (key.kind, key.remote_id))
-            entities = [HavenLight(key, coordinator) for key in keys]
-            known.update(keys)
-            async_add_entities(entities)
-
-        config_entry.async_on_unload(coordinator.async_add_listener(add_new_entities))
-        add_new_entities()
-
     for coordinator in coordinators:
-        watch_inventory(coordinator)
+        async_watch_inventory(
+            hass, config_entry, coordinator,
+            lambda keys, coordinator=coordinator: async_add_entities(
+                [HavenLight(key, coordinator) for key in keys]
+            ),
+        )
+
 
 class HavenLight(CoordinatorEntity[HavenCoordinator], LightEntity):
     """Representation of a Haven Light."""

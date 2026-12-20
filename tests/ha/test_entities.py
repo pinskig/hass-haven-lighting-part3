@@ -40,6 +40,19 @@ async def test_real_setup_preserves_six_digit_controller(hass, caplog, loaded_en
     )
 
 
+@pytest.fixture
+def other_entry(hass):
+    other_entry = MockConfigEntry(
+        domain="haven",
+        title="Other Haven entry",
+        unique_id="other@example.invalid",
+        data={"email": "other@example.invalid", "password": "other-password"},
+        disabled_by=ConfigEntryDisabler.USER,
+    )
+    other_entry.add_to_hass(hass)
+    return other_entry
+
+
 @pytest.mark.parametrize(
     "identifier",
     [
@@ -49,16 +62,8 @@ async def test_real_setup_preserves_six_digit_controller(hass, caplog, loaded_en
     ids=["controller", "zone"],
 )
 async def test_setup_preserves_devices_owned_by_another_entry(
-    hass, entry, client_factory, identifier
+    hass, entry, client_factory, identifier, other_entry
 ):
-    other_entry = MockConfigEntry(
-        domain="haven",
-        title="Other Haven entry",
-        unique_id="other@example.invalid",
-        data={"email": "other@example.invalid", "password": "other-password"},
-        disabled_by=ConfigEntryDisabler.USER,
-    )
-    other_entry.add_to_hass(hass)
     registry = dr.async_get(hass)
     area = ar.async_get(hass).async_create("Existing garden")
     original = registry.async_get_or_create(
@@ -82,6 +87,73 @@ async def test_setup_preserves_devices_owned_by_another_entry(
     assert preserved.identifiers == {("haven", identifier)}
     assert preserved.name_by_user == "Keep my device name"
     assert preserved.area_id == area.id
+
+
+@pytest.mark.parametrize("suffix", ["white_temperature", "color_preset"])
+async def test_setup_preserves_detached_selector_owned_by_another_entry(
+    hass, entry, client_factory, other_entry, suffix
+):
+    entities = er.async_get(hass)
+    original = entities.async_get_or_create(
+        "select", "haven", f"haven:{ACCOUNT_ID}:{LOCATION_ID}:zone:101:{suffix}",
+        config_entry=other_entry, suggested_object_id="preserve_selector",
+    )
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entities.async_get(original.entity_id) == original
+    assert not dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert not er.async_entries_for_config_entry(entities, entry.entry_id)
+
+
+@pytest.mark.parametrize("conflict", ["device", "selector"])
+async def test_late_conflict_isolated_and_retried_on_registry_change(
+    hass, loaded_entry, haven_api, other_entry, caplog, conflict
+):
+    coordinator = hass.data["haven"][loaded_entry.entry_id]["coordinators"][0]
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    uid = f"haven:{ACCOUNT_ID}:{LOCATION_ID}:zone:102"
+    if conflict == "device":
+        original = devices.async_get_or_create(
+            config_entry_id=other_entry.entry_id, identifiers={("haven", uid)},
+            name="Keep this device", manufacturer="Haven",
+        )
+    else:
+        original = entities.async_get_or_create(
+            "select", "haven", f"{uid}:color_preset", config_entry=other_entry,
+            suggested_object_id="keep_this_selector",
+        )
+    haven_api.zones[0]["isOn"] = True
+    haven_api.zones.extend([haven_api.zone(102, "Conflict"), haven_api.zone(103, "Safe")])
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_for(hass)).state == "on"
+    assert hass.states.get(entity_for(hass, remote_id=103)).state == "off"
+    assert entities.async_get_entity_id("light", "haven", uid) is None
+    assert entities.async_get_entity_id("select", "haven", f"{uid}:white_temperature") is None
+
+    await hass.services.async_call(
+        "light", "turn_off", {"entity_id": entity_for(hass)}, blocking=True
+    )
+    assert hass.states.get(entity_for(hass)).state == "off"
+    assert sum("Skipping Haven discovery" in record.getMessage() for record in caplog.records) == 1
+
+    # An unchanged inventory would suppress coordinator listeners. Releasing
+    # the row alone should allow both platforms to discover the blocked zone.
+    before = len(haven_api.calls)
+    if conflict == "device":
+        assert devices.async_get(original.id) == original
+        devices.async_remove_device(original.id)
+    else:
+        assert entities.async_get(original.entity_id) == original
+        entities.async_remove(original.entity_id)
+    await hass.async_block_till_done()
+    assert len(haven_api.calls) == before
+    assert hass.states.get(entity_for(hass, remote_id=102)).state == "off"
+    for suffix in ("white_temperature", "color_preset"):
+        selector = entities.async_get_entity_id("select", "haven", f"{uid}:{suffix}")
+        assert entities.async_get(selector).config_entry_id == loaded_entry.entry_id
 
 
 async def test_same_number_zone_and_group_get_distinct_entities(

@@ -4,9 +4,11 @@ A Home Assistant integration for Haven Lighting cloud-connected landscape lighti
 
 This project was forked from [Stephen Crescenti's Haven Lighting Redux](https://github.com/screscenti/hass-haven-lighting-redux) on **April 19, 2026**. Redux supplied the 2025 Haven API rewrite and built on [Mickey Schwab's original integration](https://github.com/mickeyschwab/haven-hass). Part 3 builds on that foundation with shared polling, account-wide request protection, safer state and device handling, and automated regression coverage. The [development history](#ai-assisted-development-since-the-fork) records the changes made since the fork.
 
-**Current integration version: 1.0.18** · **Home Assistant: 2024.1.0 or later** · **Installation: HACS custom repository**
+**Current integration version: 1.0.19** · **Home Assistant: 2024.1.0 or later** · **Installation: HACS custom repository**
 
 [Features](#features-and-current-scope) · [Installation](#installation-and-configuration) · [Request handling](#polling-and-request-handling) · [Automations](#automations) · [Troubleshooting](#troubleshooting) · [Change history](#ai-assisted-development-since-the-fork) · [Development tests](#development-tests)
+
+**New in 1.0.19** — This update protects credentials in error reports, prevents a token refresh from switching accounts, and keeps light state in sync when an action is cancelled. Existing installations can update through HACS and restart Home Assistant. No configuration changes are required.
 
 ## Features and current scope
 
@@ -19,11 +21,13 @@ The integration discovers the Haven account's **default location** and exposes i
 | Brightness | Home Assistant brightness is mapped to **10 nonzero Haven levels**; zero turns the target off. |
 | RGB color | RGB input selects the nearest of **19 configured Haven color swatches**. Exact RGB white `[255, 255, 255]` selects a white preset instead; see below. The API receives a preset ID, not RGB. |
 | White temperature | Selects the nearest configured preset: **2700, 3000, 3500, 3700, 4000, 4400, 4700, or 5000 K**. |
-| Exact white presets | Each zone/group has a **White temperature** dropdown with those eight choices. Selecting one sends its exact Haven color ID and turns the target on, preserving brightness. |
-| Exact named colors | Each zone/group has a **Color preset** dropdown with 20 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and preserves brightness. |
+| Exact white presets | Each zone/group has a **White temperature** dropdown with those eight choices. Selecting one sends its exact Haven color ID and turns the target on. |
+| Exact named colors | Each zone/group has a **Color preset** dropdown with 20 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
 | Native patterns | **All Colors, Warm Colors, and Cool Colors** are recognized in reported inventory. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
 | Inventory changes | New zones/groups appear on later refreshes, including after an initially empty inventory. Missing targets retain their registry entries and become unavailable. |
 | State reporting | Validated snapshots distinguish static colors, white presets, and native patterns, with power and brightness. Unchanged polls avoid redundant Home Assistant state writes. |
+
+Neither dropdown specifies brightness. If the light is off, Home Assistant can apply a [default light profile](https://www.home-assistant.io/integrations/light/#default-turn-on-values) that sets brightness when the light turns on. Without a brightness override, the preset keeps the existing level.
 
 Discovery currently uses the account's default location; it does not enumerate every location or provide a location selector. The brightness and color mappings above describe this integration's API controls, rather than continuous dimming or arbitrary RGB output.
 
@@ -46,11 +50,13 @@ Setup prevents duplicate active entries for the same normalized email address. I
 
 ### Updating an existing installation
 
-Download or redownload the latest repository version in HACS, then restart Home Assistant. The current manifest version is **1.0.18**. A full Home Assistant restart loads the downloaded Python code; reloading the integration alone does not establish that the running code has changed.
+Download or redownload the latest repository version in HACS, then restart Home Assistant. The current manifest version is **1.0.19**. A full Home Assistant restart loads the downloaded Python code; reloading the integration alone does not establish that the running code has changed.
 
 The registry migration introduced in 1.0.7 gives targets identifiers that distinguish their account, location, and zone/group type. When a legacy target's identity can be established, migration preserves its entity ID, device ID, custom names, and area assignments. Existing automations retain their references for successfully migrated targets. Migration also handles a legacy target that first reappears after setup.
 
-Ambiguous legacy records are retained and logged for review. The integration does not guess which current target they represent; a newly discovered target may receive a separate entry. Check affected automation references when resolving an ambiguous record. Ownership conflicts with another integration entry are reported explicitly.
+Ambiguous legacy records are retained and logged for review. The integration does not guess which current target they represent; a newly discovered target may receive a separate entry. Check affected automation references when resolving an ambiguous record. Setup checks ownership of devices, lights and both preset selectors before changing the registry. If another entry owns one of them, resolve the duplicate entry before retrying setup.
+
+If a conflict first appears during a later inventory refresh, Haven skips the affected target and logs a warning. Other lights continue working and unrelated new targets still appear. The integration retries discovery when the conflicting registry record changes.
 
 Version 1.0.7 began saving provider cooldowns to disk. The first upgrade from an earlier version cannot reconstruct a cooldown that existed only in the previous process's memory. Once saved, deadlines survive integration reloads and Home Assistant restarts.
 
@@ -69,7 +75,7 @@ Open **Settings → Devices & Services → Haven Lighting Part 3**, choose the z
 | 4700 K | 7 |
 | 5000 K | 8 |
 
-Selecting white sends the existing temperature action through the linked light entity, which sends **SetColor → On**. It preserves brightness and uses the same account budget, action diagnostics, and polling as the light. The original light entity and automation references remain valid. Keep that light entity enabled; the dropdown reports an error if its linked light is disabled or missing.
+Selecting white uses the linked light’s temperature action and normally sends **SetColor → On**. If Home Assistant supplies a nonzero default brightness, Haven sends **Brightness → SetColor** because the brightness command also powers on the light. Keep the linked light enabled. The dropdown reports an error if that light is disabled or missing.
 
 The dropdown follows the shared reported preset, including changes made in the Haven app. It is **unknown** while a nonwhite color, native pattern, or unrecognized preset is selected, and **unavailable** when its target disappears or the coordinator is unavailable. It does not remember an old white choice as though it were still active.
 
@@ -114,13 +120,15 @@ Light commands accept an empty successful HTTP response as an acknowledgment, in
 
 Both inventory responses are validated before a new snapshot is published. A failed or malformed refresh preserves the previous snapshot and reports an update failure. Command batches cannot interleave with location polling. If a later command fails after an earlier command was acknowledged, those accepted changes are retained optimistically and the failure is reported; a batch is not rolled back.
 
+Cancelling an action while it waits for the coordinator lock sends no command. Once the integration has submitted a batch, the lights may still change. Home Assistant waits for the result, publishes acknowledged changes, and then reports the cancellation. A successful batch still schedules the shared refresh. Cancellation never resends a command.
+
 Failed command batches preserve the existing refresh schedule, including when brightness succeeds before color fails. Accepted changes are published without resetting the polling timer or canceling a pending refresh. Repeated failures therefore do not keep postponing that state check. These scheduled reads still respect the account's provider cooldown.
 
 ### Rapid adjustments and the color-temperature marker
 
 Rapid color or temperature selections can queue faster than the account budget permits the corresponding `SetColor` and `On` requests. Deterministic tests reproduce older selections completing after newer selections have already been submitted. The observed 1.0.12 log contained successful HTTP responses and repeated color/On sequences, but did not contain the requested Kelvin values, service contexts, or reported states needed to prove a feedback loop or identify every source of the commands.
 
-**Version 1.0.15 does not coalesce or drop queued service calls.** A prototype investigated for 1.0.13 admitted newer color intents early but changed how Home Assistant resolved a queued `light.toggle`: it could read old power state and issue On instead of Off. The release retains Home Assistant's existing service semaphore and the location/account locks. Both preset dropdowns delegate to the same light service instead of independently changing power through a second platform. A safe future coalescer must preserve the original intent of relative actions, including toggle and brightness steps, before Home Assistant converts them to absolute commands. Private coroutine inspection and global service overrides are not used.
+**Haven processes each queued selection.** A prototype investigated for 1.0.13 admitted newer color intents early but changed how Home Assistant resolved a queued `light.toggle`: it could read old power state and issue On instead of Off. The release retains Home Assistant's existing service semaphore and the location/account locks. Both preset dropdowns delegate to the same light service instead of independently changing power through a second platform. A safe future coalescer must preserve the original intent of relative actions, including toggle and brightness steps, before Home Assistant converts them to absolute commands. Private coroutine inspection and global service overrides are not used.
 
 The diagnostics below distinguish service waiting, requested values, preset mapping, optimistic acknowledgments, and later inventory state. Snapping once to a configured preset is expected; repeated movement through older selections or movement after a later inventory read requires those records to identify the cause. Later valid inventory reports remain authoritative, so genuine changes from the Haven app are not permanently hidden.
 
@@ -136,9 +144,9 @@ Authentication, token renewal, discovery, polling, and commands use the same req
 | HTTP 503 with `Retry-After` | Honors the provider's wait without increasing the 429 escalation counter. |
 | Request during cooldown | Rejects the call locally without sending HTTP, extending the deadline, or increasing the rate-limit counter. Commands report an error. |
 | Recovery | Three consecutive successful HTTP responses reset the 429 escalation. |
-| HTTP 401 | Allows one serialized token-renewal attempt and one retry; rejected credentials lead to reauthentication. |
+| HTTP 401 | Allows one renewal attempt. The integration retries the request only if the account ID still matches. A rejected renewal (401) or an account mismatch starts reauthentication, even for a light command with automatic polling disabled. |
 | HTTP 400 from sign-in | Stops automatic setup retries for an existing entry and asks for reauthentication; new setup stays on the sign-in form. A rejected request alone does not identify whether the cause is account details, account status, or an API requirement. Other endpoints' HTTP 400 responses remain ordinary API errors. |
-| Reload or restart | Preserves saved cooldown deadlines and escalation state. Closing a client does not clear the account budget. |
+| Reload or restart | Preserves saved cooldown deadlines and escalation state. Repeated errors with an unchanged account budget skip the storage save. Closing a client keeps the account budget. |
 
 The polling retry floor after a failed API refresh is still 60 seconds. Longer provider-directed waits and account cooldowns still take precedence. Explicit refreshes and repeated setup attempts respect the same gate. Ordinary transport failures and rate-limit or conflict responses do not trigger blind command retries. These safeguards reduce avoidable traffic; they do not establish Haven's service quotas or coordinate requests made by other Home Assistant instances or the Haven app.
 
@@ -220,13 +228,13 @@ The light state is needed because scene reproduction skips a selector whose opti
 | Entities are missing | Confirm the targets are zones/groups in the account's default location. Allow the next successful refresh for new targets. Check logs for an ambiguous legacy identity or ownership conflict. |
 | Updates are delayed | Normal polling is about once every five minutes. Commands schedule a debounced refresh, and rate limits can postpone all account traffic. |
 | Entities become unavailable | Check the logs for authentication, connection, payload-validation, or cooldown errors. Failed refreshes retain cached data; targets absent from a successful inventory remain unavailable. |
-| Credentials have expired | Complete the integration's reauthentication flow. |
+| Credentials have expired | Complete the reauthentication prompt in Home Assistant. If a refresh reports a different account, verify the intended account in the Haven app first. The rejected command was not replayed. |
 | Retired targets remain listed | Registry entries are preserved to protect customization and automation references. Remove permanently retired devices through Home Assistant when appropriate. |
 | Color or brightness differs from the requested value | Check the preset and brightness mappings in the feature table. Use Color preset or White temperature for exact selection; near-white RGB selections still use color approximation. An acknowledgment or inventory ID does not prove physical output. |
 | White temperature or Color preset is unknown | The active preset belongs to the other selector, is a native pattern, or is unmapped. The selectors show current state rather than remembering a stale selection. |
 | Fire/Sunset/Ocean disappeared from the effect menu | Version 1.0.15 corrects their classification. Use Color preset. Existing named `effect:` actions remain compatible. |
 | A new Ocean scene does not restore | Its RGB swatch is unknown. Use the explicit selector/power scene above or a named-color automation. |
-| The temperature control marker moves after release | One snap to the nearest configured preset is expected. Rapid adjustments can still create a command backlog in 1.0.15. The exact dropdown avoids continuous dragging. Capture action and poll diagnostics to distinguish queued selections from a later inventory report; physical output and the browser marker still need installation testing. |
+| The temperature control marker moves after release | One snap to the nearest configured preset is expected. Rapid adjustments can still create a command backlog. The exact dropdown avoids continuous dragging. Capture action and poll diagnostics to distinguish queued selections from a later inventory report; physical output and the browser marker still need installation testing. |
 | A light action fails with `Expecting value: line 1 column 1 (char 0)` | Version 1.0.10 fixes this error when a light command receives an empty successful response. Update and restart Home Assistant. A nonempty invalid response still fails, with an error identifying the endpoint family and HTTP status; include that message when reporting a remaining problem. |
 | Logs warn that Haven uses `device_registry.devices` as a mapping | Version 1.0.11 uses the supported registry iteration on newer Home Assistant versions while retaining compatibility with older versions. This warning is separate from command-response parsing errors. |
 | An API redirect is rejected | Check the configured API environment. Fixed endpoints reject redirects so login bodies are not forwarded and additional requests cannot bypass pacing. |
@@ -244,10 +252,12 @@ logger:
 Version 1.0.13 adds an action trace to the HTTP-attempt records introduced in 1.0.8 and extended in 1.0.12. Example format, with illustrative values:
 
 ```text
-Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.18 response_bytes=0 trace=012345abcdef
+Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.19 response_bytes=0 trace=012345abcdef
 ```
 
 Each record represents an actual HTTP transport attempt and includes its method, fixed endpoint-family label, status or transport-failure marker, elapsed time, imported integration version, response byte count, and trace. Timing excludes waiting for serialization or pacing. The byte count describes the already-read body after any HTTP content decoding; `unavailable` means no response was returned. These records omit credentials, tokens, headers, body contents, target IDs, and query values. A locally rejected cooldown call produces no HTTP-attempt record. A transport failure does not establish that the request reached Haven. `trace=-` means the request occurred outside a traced entity action or poll, such as initial authentication.
+
+The integration rejects access tokens containing whitespace, control characters or non-ASCII text before using them. For request failures, it reports the endpoint family and HTTP status or exception type. It omits the underlying Requests message and traceback, which can contain authorization headers or full URLs.
 
 The same opt-in DEBUG setting also enables these records:
 
@@ -262,12 +272,12 @@ The same opt-in DEBUG setting also enables these records:
 
 Action traces propagate into executor work, linking SetColor and On to the same action. Target, context, and parent references use a random process-local keyed hash; the new records contain no raw account, entity, device, context, or user IDs. A boolean records whether a user context exists. These links can help compare manual actions and automation chains, but do not by themselves identify a particular automation or prove a loop. They change after restart. Existing Home Assistant/framework messages and other integrations may contain identifying information; review the complete log before sharing it.
 
-After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.18` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
+After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.19` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
 
 ### Manual color and temperature check
 
-1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.18`. Record the actual Home Assistant version and Haven device/controller model.
-2. Enable debug logging. Use **Color preset → Fire** and expect `set_color(12)` followed by `turn_on`. Then use **White temperature → 2700 K** and expect `set_color(1)` followed by `turn_on`. Check the physical light for both changes and compare Home Assistant's active preset/mode after reconciliation.
+1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.19`. Record the actual Home Assistant version and Haven device/controller model.
+2. Enable debug logging. For this check, start with the light on so a default brightness profile does not change the command sequence. Use **Color preset → Fire** and expect `set_color(12)` followed by `turn_on`. Then use **White temperature → 2700 K** and expect `set_color(1)` followed by `turn_on`. Check the physical light for both changes and compare Home Assistant's active preset/mode after reconciliation.
 3. Select **4400 K** and **5000 K** separately and expect IDs 6 and 8. Change only brightness and verify temperature mode is preserved. With the existing temperature slider or a service action, try **3200 K** and expect **3000 K**.
 4. Make a short series of rapid temperature changes, ending on **2700 K**. Stop interacting and let outstanding actions and a successful inventory refresh finish. Note whether the marker moves during command completion or only after the poll. This release still executes intermediate selections.
 5. Change only brightness while Fire is selected and confirm that the preset remains Fire. Test an ordinary Off action separately. If existing automations use legacy `effect:` inputs, test Fire followed by `effect: "off"`, then Fire → Deep Blue → `effect: "off"`. Expect 2700 K in the first case and Deep Blue in the second.
@@ -280,7 +290,7 @@ For an unresolved problem, [open an issue](https://github.com/pinskig/hass-haven
 
 ## AI-assisted development since the fork
 
-Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.18, including earlier approaches that later releases replaced.
+Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.19, including earlier approaches that later releases replaced.
 
 The upstream **1.0.5** baseline already supplied zone/group controls, brightness and color mappings, named-color commands through HA's effect argument, token renewal, HACS installation, the 2025 API rewrite, staging endpoints, and session device-ID generation. Those are credited to the original and Redux projects. Part 3's changes are detailed below. Dates use **America/New_York** time; versions 1.0.6–1.0.13 all landed on October 31 locally, although GitHub's UTC dates cross into November 1.
 
@@ -426,17 +436,28 @@ The upstream `InformationSummaryWithAllZonesGroup` endpoint is a promising way t
 
 - Applied the 15-minute minimum to HTTP 429 rate limits instead of HTTP 409 conflicts. Longer provider waits still take precedence. A rejected 429 command schedules a fresh read after the cooldown, with no write replay. Active 429 or 503 cooldowns remain persistent; obsolete 409 deadlines are ignored on restore.
 
+### December 20, 2026 — Version 1.0.19
+
+- Rejected unsafe access tokens and removed sensitive transport details from error messages and tracebacks.
+- Blocked command replay when token renewal returns a different account. Terminal authentication failures during commands now open the reauthentication prompt without waiting for a poll.
+- Kept acknowledged state and the normal reconciliation schedule when a caller cancels an in-flight command. Late replies after unload cannot restart polling.
+- Avoided repeated saves of unchanged request budgets while retaining new cooldowns and changes that arrive during a save.
+- Extended ownership checks to both preset selectors. A conflict discovered after setup no longer blocks unrelated targets or interrupts working lights.
+- Documented and tested how Home Assistant default brightness profiles affect white and named color selections.
+
 ## Development tests
 
-Version **1.0.15** was verified locally in all three environments below. [GitHub Actions](https://github.com/pinskig/hass-haven-lighting-part3/actions/workflows/tests.yml) runs the same matrix on pushes and pull requests:
+Version **1.0.19** was verified locally in all three environments below. [GitHub Actions](https://github.com/pinskig/hass-haven-lighting-part3/actions/workflows/tests.yml) runs the same matrix on pushes and pull requests:
 
 | Suite | Environment | Result |
 | --- | --- | --- |
-| Client and adapter regressions | Python 3.12 | 135 passed |
-| Home Assistant integration | HA 2024.1.0 / Python 3.11 | 120 passed, 3 skipped |
-| Home Assistant integration | HA 2026.10.4 / Python 3.14 | 123 passed |
+| Client and adapter regressions | Python 3.12 | 143 passed |
+| Home Assistant integration | HA 2024.1.0 / Python 3.11 | 139 passed, 3 skipped |
+| Home Assistant integration | HA 2026.10.4 / Python 3.14 | 142 passed |
 
 These are controlled offline checks. They exercise actual Home Assistant behavior against fake Haven responses; they do not certify live-provider quotas or physical-light behavior. The declared Home Assistant minimum is 2024.1.0; the framework matrix tests the two exact releases above.
+
+The regression suite covers cancellation before dispatch, cancellation during a command or partial batch, unloading during an in-flight request, reauthentication with polling disabled, registry conflicts, and default brightness profiles. Storage tests count calls to Home Assistant’s save API and check that changes arriving during a save remain pending.
 
 The three minimum-version skips cover concurrent single-entity toggle and relative-brightness ordering, including a white selection followed by toggle: HA 2024.1 bypasses its platform semaphore on that path, a pre-existing framework limitation this release does not fix. All three ordering tests run and pass on HA 2026.10.4. All preset, legacy-reset, scene, empty-response, action-diagnostic, and external-reconciliation tests run on both versions. The tests verify final backend state and absence of poll-generated command loops; they do not observe the browser control marker or a physical Haven device.
 

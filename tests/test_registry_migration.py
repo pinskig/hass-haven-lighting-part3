@@ -290,10 +290,11 @@ class RegistryMigrationTests(unittest.TestCase):
         self.assert_legacy_preserved(original_device=original)
         self.assertIn("light.my_patio", self.warned)
 
-    def test_other_entry_namespaced_entity_blocks_before_any_registry_mutation(self):
-        self.entities.add(
-            "light.other_entry", "haven:42:123456:zone:101", None, entry_id="entry-two"
+    def assert_foreign_entity_blocks_migration(self, domain, suffix):
+        other = self.entities.add(
+            f"{domain}.other_entry", f"haven:42:123456:zone:101{suffix}", None, entry_id="entry-two"
         )
+        other.domain = domain
         before = {key: deepcopy(vars(value)) for key, value in self.devices.devices.items()}
         with self.assertRaises(self.subject.ConfigEntryError):
             self.prepare()
@@ -301,6 +302,15 @@ class RegistryMigrationTests(unittest.TestCase):
         self.assertEqual(self.entities.calls, [])
         self.assertEqual({key: vars(value) for key, value in self.devices.devices.items()}, before)
         self.assert_legacy_preserved()
+
+    def test_other_entry_namespaced_entity_blocks_before_any_registry_mutation(self):
+        self.assert_foreign_entity_blocks_migration("light", "")
+
+    def test_other_entry_white_selector_blocks_before_any_registry_mutation(self):
+        self.assert_foreign_entity_blocks_migration("select", ":white_temperature")
+
+    def test_other_entry_color_selector_blocks_before_any_registry_mutation(self):
+        self.assert_foreign_entity_blocks_migration("select", ":color_preset")
 
     def test_existing_namespaced_entity_is_not_overwritten(self):
         self.entities.add("light.existing", "haven:42:123456:zone:101", None)
