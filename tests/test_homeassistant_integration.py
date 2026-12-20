@@ -407,6 +407,18 @@ class HomeAssistantBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.location.refresh_and_snapshot.assert_not_called()
         entity.async_write_ha_state.assert_not_called()
 
+    async def test_coordinator_api_failure_keeps_one_minute_retry_floor(self):
+        self.assertEqual(self.coordinator.update_interval, timedelta(minutes=5))
+        for retry_after in (None, 15):
+            with self.subTest(retry_after=retry_after):
+                self.location.refresh_and_snapshot.side_effect = self.errors.ApiError(
+                    "Service unavailable", code=503, retry_after=retry_after
+                )
+                with self.assertRaises(UpdateFailed) as raised:
+                    await self.coordinator._async_update_data()
+                self.assertEqual(raised.exception.retry_after, 60)
+                self.assertEqual(self.coordinator.update_interval, timedelta(seconds=60))
+
     async def test_coordinator_429_preserves_server_wait(self):
         self.location.refresh_and_snapshot.side_effect = self.errors.ApiError(
             "Rate limited", code=429, retry_after=3600
@@ -421,7 +433,7 @@ class HomeAssistantBoundaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConfigEntryAuthFailed):
             await self.coordinator._async_update_data()
 
-    async def test_successful_recovery_restores_minute_cadence(self):
+    async def test_successful_recovery_restores_five_minute_cadence(self):
         self.location.refresh_and_snapshot.side_effect = self.errors.ApiError(
             "Limited", code=429, retry_after=3600
         )
@@ -430,7 +442,7 @@ class HomeAssistantBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.make_entity()
         self.location.refresh_and_snapshot.side_effect = lambda force: self.location.snapshot
         self.assertIs(await self.coordinator._async_update_data(), self.location.snapshot)
-        self.assertEqual(self.coordinator.update_interval, timedelta(seconds=60))
+        self.assertEqual(self.coordinator.update_interval, timedelta(minutes=5))
 
     async def test_concurrent_coordinator_refreshes_are_coalesced(self):
         observed = ObservedAsyncLock(8)

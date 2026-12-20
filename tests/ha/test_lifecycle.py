@@ -116,7 +116,7 @@ async def test_unload_closes_client_cancels_timers_and_retains_account_budget(
     assert await hass.config_entries.async_unload(loaded_entry.entry_id)
     await hass.async_block_till_done()
     before = len(haven_api.calls)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=2))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5, seconds=1))
     await async_drain_scheduled_work(hass)
     assert len(haven_api.calls) == before
     old_client.close.assert_called_once_with()
