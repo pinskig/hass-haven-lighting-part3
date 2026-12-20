@@ -172,6 +172,15 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
                         )
                     accounts = await async_get_account_store(self.hass)
                     await accounts.async_flush()
+                    if (
+                        isinstance(error, ApiError)
+                        and error.code == 409
+                        and not error.rate_limited_locally
+                    ):
+                        # Queue only a fresh read, never the rejected write. The
+                        # gate suppresses HTTP until the conflict cooldown ends.
+                        # Do not await while holding the command/refresh lock.
+                        self.hass.async_create_task(self.async_request_refresh())
                     raise HomeAssistantError(str(error)) from error
                 self._last_refresh_data = data
                 self.async_set_updated_data(data)

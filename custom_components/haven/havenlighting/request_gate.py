@@ -22,6 +22,7 @@ class RequestGate:
 
     DEFAULT_REQUEST_INTERVAL = 1.0
     RATE_LIMIT_BACKOFF_STEPS = (60, 300, 900)
+    CONFLICT_RETRY_FLOOR = 60
     STABLE_SUCCESS_THRESHOLD = 3
     # Latest representable UTC timestamp (9999-12-31). This bounds malformed
     # persistence and extreme provider values without shortening normal delays.
@@ -87,7 +88,7 @@ class RequestGate:
                 or not isinstance(retry_at, (int, float))
                 or not 0 <= retry_at <= self.MAX_RETRY_AT
                 or not math.isfinite(retry_at)
-                or status not in (429, 503)
+                or status not in (409, 429, 503)
             ):
                 return False
             remaining = max(0.0, float(retry_at) - time.time())
@@ -122,6 +123,12 @@ class RequestGate:
                 time.sleep(delay)
             self.raise_if_blocked()
             self._next_request_at = time.monotonic() + self.min_request_interval
+
+    def record_conflict(self, retry_after: int | None) -> int:
+        """Delay fresh requests after conflict without replaying a command."""
+        with self.lock:
+            self._consecutive_successes = 0
+            return self._defer(409, max(self.CONFLICT_RETRY_FLOOR, retry_after or 0))
 
     def record_rate_limit(self, retry_after: int | None) -> int:
         """Escalate only an actual HTTP 429, never a locally rejected attempt."""
