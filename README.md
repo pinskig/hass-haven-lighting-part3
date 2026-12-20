@@ -19,10 +19,10 @@ The integration discovers the Haven account's **default location** and exposes i
 | Zones and groups | Control zones and groups separately, including targets whose numeric IDs overlap. Individual fixtures outside those zone/group records are not exposed separately. |
 | Power | Turn zones and groups on or off. |
 | Brightness | Home Assistant brightness is mapped to **10 nonzero Haven levels**; zero turns the target off. |
-| RGB color | RGB input selects the nearest of **19 configured Haven color swatches**. Exact RGB white `[255, 255, 255]` selects a white preset instead; see below. The API receives a preset ID, not RGB. |
+| RGB color | RGB input selects the an exact verified swatch or exact legacy RGB input when available; otherwise it selects the nearest of **32 verified app swatches**. Exact RGB white `[255, 255, 255]` selects a white preset instead; see below. The API receives a preset ID, not RGB. |
 | White temperature | Selects the nearest configured preset: **2700, 3000, 3500, 3700, 4000, 4400, 4700, or 5000 K**. |
 | Exact white presets | Each zone/group has a **White temperature** dropdown with those eight choices. Selecting one sends its exact Haven color ID and turns the target on. |
-| Exact named colors | Each zone/group has a **Color preset** dropdown with 20 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
+| Exact named colors | Each zone/group has a **Color preset** dropdown with 37 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
 | Native patterns | **All Colors, Warm Colors, and Cool Colors** are recognized in reported inventory. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
 | Inventory changes | New zones/groups appear on later refreshes, including after an initially empty inventory. Missing targets retain their registry entries and become unavailable. |
 | State reporting | Validated snapshots distinguish static colors, white presets, and native patterns, with power and brightness. Unchanged polls avoid redundant Home Assistant state writes. |
@@ -83,24 +83,32 @@ The existing temperature slider remains supported and snaps to the nearest prese
 
 ### Selecting named colors
 
-Use the device's **Color preset** dropdown to select a static color directly. Its names and IDs come from the `settings.colors` response captured during the May 26, 2025 Homey work:
+Use the device's **Color preset** dropdown to select a static color directly. It shows the 32 solid colors in the recovered Haven app palette order, followed by five legacy choices. The current app screenshots match the May 30, 2025 provider definitions. Display order and command ID are different: Orange is the fourth solid tile, but its ID is 39.
 
 | Color | Haven ID | Color | Haven ID |
 | --- | --- | --- | --- |
-| Red | 11 | Green | 21 |
-| Fire | 12 | Sea Foam | 22 |
-| Pumpkin | 13 | Turquoise | 23 |
-| Amber | 14 | Ocean | 24 |
-| Tangerine | 15 | Deep Blue | 25 |
-| Merigold | 16 | Violet | 26 |
-| Sunset | 17 | Purple | 27 |
-| Yellow | 18 | Lavender | 28 |
-| Lime | 19 | Pink | 29 |
-| Light Green | 20 | Hot Pink | 30 |
+| Red | 11 | Aqua | 55 |
+| Fire | 12 | Sky | 45 |
+| Pumpkin | 13 | Water | 46 |
+| Orange | 39 | Light Blue | 48 |
+| Sunset | 17 | Sapphire | 47 |
+| Merigold | 16 | Deep Blue | 25 |
+| Lemon | 40 | Royal Blue | 57 |
+| Yellow | 18 | Orchid | 50 |
+| Lime | 19 | Purple | 27 |
+| Light Green | 20 | Lavender | 28 |
+| Pale Green | 41 | Lilac | 51 |
+| Apple Green | 56 | Pink | 29 |
+| Emerald | 42 | Bubblegum | 52 |
+| Green | 21 | Flamingo | 53 |
+| Sea Foam | 22 | Hot Pink | 30 |
+| Artic | 44 | Deep Pink | 54 |
 
-This is the recovered palette, not a newly downloaded capability list. A newer Haven app can show additional or differently named colors; those labels need their own verified IDs before being added or renamed here. The selector uses the same linked light service, credentials, request budget, and polling as White temperature. Both selectors follow the single current preset: while white is active, Color preset is unknown; while a static color is active, White temperature is unknown.
+Five previously supported options remain available: **Amber** (14), **Tangerine** (15), **Turquoise** (23), **Ocean** (24), and **Violet** (26). Existing named actions retain their IDs. Colors are based on the recovered palette, not on per-device capability discovery.
 
-The recovered `colorDefinitions` also supplies Fire's **`[255, 21, 0]`** and Sunset's **`[255, 120, 0]`** display swatches. Version 1.0.15 uses them in both mapping directions, so Home Assistant can capture and restore these static colors through RGB. Adding them also changes which preset wins for some nearby RGB inputs. Named selection always uses the exact ID. Ocean's name/ID is verified, but its RGB swatch was not present in the recovered definitions; the integration leaves that value unknown. See the scene guidance below.
+A reported solid RGB swatch now matches its exact Haven ID when restored from a Home Assistant scene. Exact legacy RGB inputs still select their original IDs. For an arbitrary RGB value from Home Assistant's color wheel, the integration chooses the closest verified solid swatch by squared RGB distance, with equal distances resolved by app order. This can change the result of non-exact inputs from older releases. For instance, RGB `[255, 95, 0]` now snaps to Orange (39). An exact RGB white request still goes through the white preset path instead.
+
+The selector uses the same linked light service, credentials, request budget, and polling as White temperature. Both selectors follow the single current preset: while white is active, Color preset is unknown; while a static color is active, White temperature is unknown. Ocean remains selectable by name, but no verified RGB swatch was available for it; see the scene guidance below.
 
 ### Native patterns
 
@@ -203,7 +211,7 @@ Color- and temperature-only turn-on actions explicitly request power on, even if
 
 ### Scenes and the missing Ocean swatch
 
-New light-only scene snapshots restore Fire and Sunset through their verified RGB swatches. Ocean has no verified RGB value, so a new light-only snapshot containing `color_mode: rgb` with a null `rgb_color` cannot be reproduced by Home Assistant. Previously saved Ocean scenes using the legacy `effect: Ocean` attribute still work.
+New light-only scene snapshots restore captured solid presets through their exact RGB swatches. Ocean has no verified RGB value, so a new light-only snapshot containing `color_mode: rgb` with a null `rgb_color` cannot be reproduced by Home Assistant. Previously saved Ocean scenes using the legacy `effect: Ocean` attribute still work.
 
 For Ocean, use an explicit named-color automation, or a scene that selects the color and separately specifies light power/brightness without color attributes:
 

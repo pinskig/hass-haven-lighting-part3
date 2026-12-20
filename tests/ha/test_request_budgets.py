@@ -514,7 +514,7 @@ async def test_empty_command_success_completes_color_batch_and_debounced_refresh
     assert haven_api.zones[0]["isOn"] is True
     state = hass.states.get(entity_id)
     assert state.state == "on"
-    assert state.attributes["rgb_color"] == (0, 0, 255)
+    assert state.attributes["rgb_color"] == (33, 96, 255)
 
     async_fire_time_changed(
         hass, dt_util.utcnow() + timedelta(seconds=COMMAND_REFRESH_DELAY + 1)
@@ -529,7 +529,7 @@ async def test_empty_command_success_completes_color_batch_and_debounced_refresh
         "/Commands/SetColor", "/Commands/On",
     ]
     assert hass.states.get(entity_id).state == "on"
-    assert hass.states.get(entity_id).attributes["rgb_color"] == (0, 0, 255)
+    assert hass.states.get(entity_id).attributes["rgb_color"] == (33, 96, 255)
 
 
 async def test_malformed_command_reply_stops_batch_without_confirmation_or_replay(
@@ -621,7 +621,7 @@ async def test_partial_command_failure_keeps_pending_refresh(
     ]
     assert hass.states.get(entity_id).state == "on"
     assert hass.states.get(entity_id).attributes["brightness"] == 204
-    assert hass.states.get(entity_id).attributes["rgb_color"] == (0, 0, 255)
+    assert hass.states.get(entity_id).attributes["rgb_color"] == (33, 96, 255)
 
 
 async def test_unchanged_command_failure_keeps_pending_refresh(
@@ -658,7 +658,7 @@ async def test_unchanged_command_failure_keeps_pending_refresh(
         ("GET", f"/Group/AllGroupsByLocation/{LOCATION_ID}"),
     ]
     assert hass.states.get(entity_id).state == "on"
-    assert hass.states.get(entity_id).attributes["rgb_color"] == (0, 0, 255)
+    assert hass.states.get(entity_id).attributes["rgb_color"] == (33, 96, 255)
 
 
 @pytest.mark.parametrize("status", [429, 503])

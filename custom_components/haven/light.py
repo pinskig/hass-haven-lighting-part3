@@ -24,7 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .havenlighting.colors import (
     COLOR_BY_ID, HAVEN_COLOR_MAP, HAVEN_KELVIN_MAP, HAVEN_PATTERN_MAP,
-    HAVEN_RGB_MAP, KELVIN_BY_ID, PATTERN_BY_ID, RGB_BY_ID,
+    APP_RGB_TO_ID, HAVEN_RGB_MAP, KELVIN_BY_ID, PATTERN_BY_ID, RGB_BY_ID,
 )
 from .const import DOMAIN
 from .coordinator import HavenCoordinator
@@ -234,8 +234,17 @@ class HavenLight(CoordinatorEntity[HavenCoordinator], LightEntity):
 
     @staticmethod
     def _find_closest_color_id(r: int, g: int, b: int) -> int:
+        # A scene snapshot contains the provider's exact display swatch.
+        # Prefer exact provider swatches, then exact legacy RGB inputs.
+        requested = (r, g, b)
+        if requested in APP_RGB_TO_ID:
+            return APP_RGB_TO_ID[requested]
+        if requested in HAVEN_RGB_MAP:
+            return HAVEN_RGB_MAP[requested]
+        # Arbitrary picker values snap to the verified solid palette. By
+        # iterating in app order, equal distances choose the earlier swatch.
         rgb = min(
-            HAVEN_RGB_MAP,
+            APP_RGB_TO_ID,
             key=lambda value: (r - value[0]) ** 2 + (g - value[1]) ** 2 + (b - value[2]) ** 2,
         )
-        return HAVEN_RGB_MAP[rgb]
+        return APP_RGB_TO_ID[rgb]

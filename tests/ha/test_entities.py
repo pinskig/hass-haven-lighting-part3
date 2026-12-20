@@ -187,7 +187,7 @@ async def test_color_state_follows_server_snapshot(
     await hass.async_block_till_done()
     state = hass.states.get(entity_for(hass))
     assert state.attributes["color_mode"] == "rgb"
-    assert state.attributes["rgb_color"] == (0, 0, 255)
+    assert state.attributes["rgb_color"] == (33, 96, 255)
 
 
 @pytest.mark.parametrize(

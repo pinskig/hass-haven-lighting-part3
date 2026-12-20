@@ -140,7 +140,7 @@ async def test_color_action_logs_intent_optimistic_result_and_separate_poll(
     assert "source=inventory" in poll_complete.getMessage()
     optimistic, reported = state_arguments(poll_state)
     assert optimistic["color_id"] == 2
-    assert reported["color_id"] == 25 and reported["rgb"] == (0, 0, 255)
+    assert reported["color_id"] == 25 and reported["rgb"] == (33, 96, 255)
     poll_attempts = [record for record in records
                      if record.getMessage().startswith("Haven HTTP attempt:")
                      and "method=GET" in record.getMessage()]

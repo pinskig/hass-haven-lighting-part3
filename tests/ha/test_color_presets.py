@@ -12,11 +12,42 @@ from homeassistant.setup import async_setup_component
 from conftest import ACCOUNT_ID, LOCATION_ID, async_drain_scheduled_work
 from test_entities import entity_for
 
-COLOR_NAMES = [
-    "Red", "Fire", "Pumpkin", "Amber", "Tangerine", "Merigold", "Sunset",
-    "Yellow", "Lime", "Light Green", "Green", "Sea Foam", "Turquoise", "Ocean",
-    "Deep Blue", "Violet", "Purple", "Lavender", "Pink", "Hot Pink",
-]
+COLOR_IDS = {
+    "Red": 11,
+    "Fire": 12,
+    "Pumpkin": 13,
+    "Orange": 39,
+    "Sunset": 17,
+    "Merigold": 16,
+    "Lemon": 40,
+    "Yellow": 18,
+    "Lime": 19,
+    "Light Green": 20,
+    "Pale Green": 41,
+    "Apple Green": 56,
+    "Emerald": 42,
+    "Green": 21,
+    "Sea Foam": 22,
+    "Artic": 44,
+    "Aqua": 55,
+    "Sky": 45,
+    "Water": 46,
+    "Light Blue": 48,
+    "Sapphire": 47,
+    "Deep Blue": 25,
+    "Royal Blue": 57,
+    "Orchid": 50,
+    "Purple": 27,
+    "Lavender": 28,
+    "Lilac": 51,
+    "Pink": 29,
+    "Bubblegum": 52,
+    "Flamingo": 53,
+    "Hot Pink": 30,
+    "Deep Pink": 54,
+    "Amber": 14, "Tangerine": 15, "Turquoise": 23, "Ocean": 24, "Violet": 26,
+}
+COLOR_NAMES = list(COLOR_IDS)
 
 
 def preset_for(hass, *, kind="zone", preset="color_preset"):
@@ -39,8 +70,8 @@ async def test_named_palette_and_group_metadata_share_existing_devices(
 ):
     from custom_components.haven.havenlighting.colors import COLOR_BY_ID, HAVEN_COLOR_MAP
 
-    assert HAVEN_COLOR_MAP == dict(zip(COLOR_NAMES, range(11, 31)))
-    assert COLOR_BY_ID == dict(zip(range(11, 31), COLOR_NAMES))
+    assert HAVEN_COLOR_MAP == COLOR_IDS
+    assert COLOR_BY_ID == {color_id: name for name, color_id in COLOR_IDS.items()}
     registry = er.async_get(hass)
     light = registry.async_get(entity_for(hass))
     white = registry.async_get(preset_for(hass, preset="white_temperature"))
@@ -71,7 +102,11 @@ async def test_named_palette_and_group_metadata_share_existing_devices(
 @pytest.mark.parametrize("route", ["selector", "legacy_alias"])
 @pytest.mark.parametrize(
     ("name", "color_id", "rgb"),
-    [("Fire", 12, (255, 21, 0)), ("Sunset", 17, (255, 120, 0)), ("Ocean", 24, None)],
+    [
+        ("Fire", 12, (255, 21, 0)), ("Sunset", 17, (255, 120, 0)),
+        ("Ocean", 24, None), ("Orange", 39, (255, 94, 0)),
+        ("Royal Blue", 57, (97, 65, 255)), ("Deep Pink", 54, (255, 61, 143)),
+    ],
 )
 async def test_exact_named_colors_and_legacy_aliases_publish_static_state(
     hass, loaded_entry, haven_api, route, name, color_id, rgb
