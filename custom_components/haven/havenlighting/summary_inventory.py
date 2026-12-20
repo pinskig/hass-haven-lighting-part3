@@ -19,15 +19,13 @@ def parse_inventory_summary(
     """Accept only the known typed collections and understood state scale."""
     if not isinstance(response, dict):
         raise ApiError("Haven summary must be an object")
+    if response.get("success") is False:
+        raise ApiError("Haven summary reports unsuccessful inventory")
     if parse_integer(response.get("locationId"), "locationId", minimum=1) != location_id:
         raise SummaryLocationMismatch("Haven summary belongs to another location")
     zones, groups = response.get("zones"), response.get("groups")
     if not isinstance(zones, list) or not isinstance(groups, list):
         raise ApiError("Haven summary must contain both typed collections")
-    if not zones and not groups:
-        # This endpoint can have standalone lights or omit compatible targets.
-        # Let the legacy endpoints confirm an empty published inventory.
-        raise ApiError("Haven summary contains no compatible targets to verify")
     location_name = response.get("name")
     if location_name is not None:
         location_name = parse_name(location_name, "location name")

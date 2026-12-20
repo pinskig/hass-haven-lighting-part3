@@ -168,12 +168,11 @@ async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clie
     await hass.async_block_till_done()
     assert real_clients.clients[-1].is_authenticated
     summary = f"/Location/InformationSummaryWithAllZonesGroup/{LOCATION_ID}"
-    expected = ["/Auth/Authenticate", "/user/GetUserInfo", summary]
-    if not budget_transport.use_summary:
-        expected.extend([
-            f"/LightAndZones/OrderedList/{LOCATION_ID}",
-            f"/Group/AllGroupsByLocation/{LOCATION_ID}",
-        ])
+    expected = [
+        "/Auth/Authenticate", "/user/GetUserInfo", summary,
+        f"/LightAndZones/OrderedList/{LOCATION_ID}",
+        f"/Group/AllGroupsByLocation/{LOCATION_ID}",
+    ]
     assert [call[2] for call in budget_transport.calls] == expected
     yield SimpleNamespace(entry=entry, accounts=accounts, gate=gate, client=real_clients.clients[-1])
     if hass.config_entries.async_get_entry(entry.entry_id) is not None:
@@ -777,7 +776,8 @@ async def test_real_ha_setup_and_command_reconcile_with_one_inventory_request(
     inventory = f"{SUMMARY_ENDPOINT}/{LOCATION_ID}"
     assert hass.states.get(entity_id).state == "off"
     assert [path for _, method, path in budget_transport.calls if method == "GET"] == [
-        "/user/GetUserInfo", inventory,
+        "/user/GetUserInfo", inventory, f"/LightAndZones/OrderedList/{LOCATION_ID}",
+        f"/Group/AllGroupsByLocation/{LOCATION_ID}",
     ]
     start = len(budget_transport.calls)
     await hass.services.async_call("light", "turn_on", {"entity_id": entity_id}, blocking=True)

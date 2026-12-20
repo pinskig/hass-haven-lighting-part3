@@ -48,6 +48,7 @@ class Location:
         self._refresh_generation = 0
         self._last_refresh_error: Exception | None = None
         self._summary_eligible = True
+        self._verified_summary_keys: frozenset[TargetKey] | None = None
 
     @property
     def location_id(self) -> int:
@@ -226,12 +227,26 @@ class Location:
                 _LOGGER.debug("Haven inventory summary route unsupported; using legacy reads")
             else:
                 try:
-                    return parse_inventory_summary(response, self._location_id)
+                    summary, name = parse_inventory_summary(response, self._location_id)
                 except SummaryLocationMismatch:
                     raise
                 except ApiError:
                     self._summary_eligible = False
                     _LOGGER.debug("Haven inventory summary schema incompatible; using legacy reads")
+                else:
+                    if summary.keys() == self._verified_summary_keys:
+                        return summary, name or self._real_location_name
+                    # An apparently valid summary can still omit an entire
+                    # kind of target. Check exact typed identity parity on
+                    # the first summary or a topology change. Publish the
+                    # legacy state on any comparison cycle.
+                    legacy, legacy_name = self._read_legacy_inventory()
+                    if summary.keys() == legacy.keys():
+                        self._verified_summary_keys = frozenset(summary)
+                    else:
+                        self._summary_eligible = False
+                        _LOGGER.debug("Haven inventory summary omitted or added targets; using legacy reads")
+                    return legacy, legacy_name
         return self._read_legacy_inventory()
 
     def _read_legacy_inventory(self) -> tuple[dict[TargetKey, LightState], str | None]:
