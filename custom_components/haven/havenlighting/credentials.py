@@ -17,6 +17,7 @@ from .config import ApiConfig
 from .exceptions import AuthenticationError, ApiError
 from .request_context import get_request_trace
 from .request_gate import RequestGate
+from .summary_inventory import SUMMARY_ENDPOINT
 from .version import INTEGRATION_VERSION
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ def _request_endpoint_family(path: str) -> str:
         "/Auth/Authenticate",
         "/Auth/Refresh",
         "/user/GetUserInfo",
+        SUMMARY_ENDPOINT,
         "/LightAndZones/OrderedList",
         "/Group/AllGroupsByLocation",
         "/Commands/On",

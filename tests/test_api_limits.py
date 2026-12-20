@@ -116,6 +116,7 @@ class OfflineHavenTest(unittest.TestCase):
             {"token": "old-token", "refreshToken": "test-refresh-token", "id": 1}
         )
         self.location = Location(self.credentials, 12345, {"name": "Test location"})
+        self.location._summary_eligible = False
         self.zone_key = TargetKey(12345, "Zone", 101)
         self.group_key = TargetKey(12345, "Group", 202)
         self.target_keys = {self.zone_key, self.group_key}

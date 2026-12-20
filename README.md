@@ -4,11 +4,11 @@ A Home Assistant integration for Haven Lighting cloud-connected landscape lighti
 
 This project was forked from [Stephen Crescenti's Haven Lighting Redux](https://github.com/screscenti/hass-haven-lighting-redux) on **April 19, 2026**. Redux supplied the 2025 Haven API rewrite and built on [Mickey Schwab's original integration](https://github.com/mickeyschwab/haven-hass). Part 3 builds on that foundation with shared polling, account-wide request protection, safer state and device handling, and automated regression coverage. The [development history](#ai-assisted-development-since-the-fork) records the changes made since the fork.
 
-**Current integration version: 1.0.20** · **Home Assistant: 2024.1.0 or later** · **Installation: HACS custom repository**
+**Current integration version: 1.0.21** · **Home Assistant: 2024.1.0 or later** · **Installation: HACS custom repository**
 
 [Features](#features-and-current-scope) · [Installation](#installation-and-configuration) · [Request handling](#polling-and-request-handling) · [Automations](#automations) · [Troubleshooting](#troubleshooting) · [Change history](#ai-assisted-development-since-the-fork) · [Development tests](#development-tests)
 
-**New in 1.0.20** — Home Assistant shows when Haven requests are on cooldown and offers a redacted diagnostics download. The Color preset dropdown now matches the 32 solid colors in the Haven app and keeps five legacy choices. Existing installations can update through HACS and restart Home Assistant. No configuration changes are required.
+**New in 1.0.21** — Compatible Haven locations use one inventory request per steady-state refresh after their zone and group IDs are verified. Home Assistant can display the reported rate for recognized native patterns, including holiday patterns; starting patterns or changing their rate still requires the Haven app. No configuration changes are required.
 
 ## Features and current scope
 
@@ -23,7 +23,7 @@ The integration discovers the Haven account's **default location** and exposes i
 | White temperature | Selects the nearest configured preset: **2700, 3000, 3500, 3700, 4000, 4400, 4700, or 5000 K**. |
 | Exact white presets | Each zone/group has a **White temperature** dropdown with those eight choices. Selecting one sends its exact Haven color ID and turns the target on. |
 | Exact named colors | Each zone/group has a **Color preset** dropdown with 37 named static colors, including **Fire, Sunset, and Ocean**. Selection sends the exact Haven color ID and turns the target on. |
-| Native patterns | **All Colors, Warm Colors, and Cool Colors** are recognized in reported inventory. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
+| Native patterns | **All Colors, Warm Colors, Cool Colors, Christmas, July 4th, and Halloween** are recognized in reported inventory. Positive rate values already reported by inventory are available read-only. Pattern selection and rate controls are not implemented because their write contract remains unverified. |
 | Inventory changes | New zones/groups appear on later refreshes, including after an initially empty inventory. Missing targets retain their registry entries and become unavailable. |
 | State reporting | Validated snapshots distinguish static colors, white presets, and native patterns, with power and brightness. Unchanged polls avoid redundant Home Assistant state writes. |
 
@@ -50,7 +50,7 @@ Setup prevents duplicate active entries for the same normalized email address. I
 
 ### Updating an existing installation
 
-Download or redownload the latest repository version in HACS, then restart Home Assistant. The current manifest version is **1.0.20**. A full Home Assistant restart loads the downloaded Python code; reloading the integration alone does not establish that the running code has changed.
+Download or redownload the latest repository version in HACS, then restart Home Assistant. The current manifest version is **1.0.21**. A full Home Assistant restart loads the downloaded Python code; reloading the integration alone does not establish that the running code has changed.
 
 The registry migration introduced in 1.0.7 gives targets identifiers that distinguish their account, location, and zone/group type. When a legacy target's identity can be established, migration preserves its entity ID, device ID, custom names, and area assignments. Existing automations retain their references for successfully migrated targets. Migration also handles a legacy target that first reappears after setup.
 
@@ -112,7 +112,9 @@ The selector uses the same linked light service, credentials, request budget, an
 
 ### Native patterns
 
-The Haven app's Pattern tab lists **All Colors**, **Warm Colors**, and **Cool Colors**, with a separate rate control. The recovered settings map those names to **35**, **33**, and **34**, respectively. Those IDs identify inventory state; they do not establish a working pattern/rate command. The recovered older pattern attempt returned `success: false`, and the reviewed upstream projects do not supply a verified replacement.
+The Haven app's Pattern tab lists **All Colors**, **Warm Colors**, and **Cool Colors**, with a separate rate control. The recovered settings map those names to **35**, **33**, and **34**, respectively. The recovered settings also identify the holiday patterns **Christmas (36)**, **July 4th (37)**, and **Halloween (38)**. The December app screenshots show the standard three patterns; the holiday names are retained for inventory reporting, not advertised as controls. Those IDs identify inventory state; they do not establish a working pattern/rate command. The recovered older pattern attempt returned `success: false`, and the reviewed upstream projects do not supply a verified replacement.
+
+While a zone or group is on and inventory reports one of these patterns with a valid positive `patternSpeed`, its Home Assistant light exposes `haven_reported_pattern_rate`. This is the raw provider value, not a control: the integration does not infer units or convert it to the Haven app's minutes/seconds inputs. The attribute is absent if the field is missing, zero, or invalid, the target is off, or a solid preset is reported. It uses the existing inventory calls and makes no additional requests.
 
 Use the Haven app to select or configure native patterns for now. Part 3 reports their names when inventory returns those IDs, but rejects requests to start them rather than claiming success. `effect: "off"` is only a compatibility reset for the old static-color aliases; it does not represent a verified native-pattern stop command.
 
@@ -120,7 +122,7 @@ Use the Haven app to select or configure native patterns for now. Part 3 reports
 
 ### Shared updates
 
-One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every five minutes**. A healthy refresh makes **two GET requests**, retrieving the zone list and group list (about **24 background requests per hour** per coordinator). Overlapping refreshes share the result instead of independently polling for every entity.
+One Home Assistant coordinator serves all entities for a discovered location. Background refreshes normally run about **once every five minutes**. A healthy refresh makes **one GET request** for compatible locations (about **12 background requests per hour** per coordinator). Legacy inventory uses two GETs (about **24 per hour**). Overlapping refreshes share the result instead of independently polling for every entity.
 
 Successful commands update the addressed target's cached state and request a shared refresh after a **five-second debounce window**. That refresh lets related zones and groups catch up with the server. Network delays and provider cooldowns can extend the wait. Polling continues while lights are off or the inventory is empty. Changes made outside Home Assistant may take about five minutes to show up. Authentication, discovery, commands, and post-command refreshes add traffic beyond the normal background polling.
 
@@ -247,6 +249,10 @@ The light state is needed because scene reproduction skips a selector whose opti
 | Logs warn that Haven uses `device_registry.devices` as a mapping | Version 1.0.11 uses the supported registry iteration on newer Home Assistant versions while retaining compatibility with older versions. This warning is separate from command-response parsing errors. |
 | An API redirect is rejected | Check the configured API environment. Fixed endpoints reject redirects so login bodies are not forwarded and additional requests cannot bypass pacing. |
 
+### Inventory request compatibility
+
+The first check uses one summary GET plus both legacy GETs (one extra request compared with the original path). It publishes the legacy result that time and switches to one steady-state GET only if the summary contains exactly the same typed zone and group IDs. The integration validates identities, reported power, and the supported brightness scale before updating any light. Nested or standalone lights are not published as additional targets. A change in typed IDs repeats the comparison once before trusting the changed inventory. An explicitly unsupported route, incompatible summary, or mismatched identity set falls back to the two legacy inventory requests; the integration remembers that choice until the location's client is recreated. It does not fall back on authentication, rate limits, transport errors, or transient service failures. The App's summary format varies: this change does not claim support for new brightness scales or confirm physical output.
+
 ### Local cooldown status
 
 The **Haven cooldown** diagnostic binary sensor shows whether the local integration is holding provider requests. Find it under **Settings → Devices & services → Entities** or add it to a dashboard. The state updates from local data only (normally within 30 seconds); it does not poll Haven. If Home Assistant polling is disabled for the entry, use `homeassistant.update_entity` on the cooldown sensor to update it locally.
@@ -266,7 +272,7 @@ logger:
 Version 1.0.13 adds an action trace to the HTTP-attempt records introduced in 1.0.8 and extended in 1.0.12. Example format, with illustrative values:
 
 ```text
-Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.20 response_bytes=0 trace=012345abcdef
+Haven HTTP attempt: method=POST endpoint=/Commands/SetColor status=200 elapsed=0.250s version=1.0.21 response_bytes=0 trace=012345abcdef
 ```
 
 Each record represents an actual HTTP transport attempt and includes its method, fixed endpoint-family label, status or transport-failure marker, elapsed time, imported integration version, response byte count, and trace. Timing excludes waiting for serialization or pacing. The byte count describes the already-read body after any HTTP content decoding; `unavailable` means no response was returned. These records omit credentials, tokens, headers, body contents, target IDs, and query values. A locally rejected cooldown call produces no HTTP-attempt record. A transport failure does not establish that the request reached Haven. `trace=-` means the request occurred outside a traced entity action or poll, such as initial authentication.
@@ -281,16 +287,16 @@ The same opt-in DEBUG setting also enables these records:
 | `Haven action: phase=received` | Entity-level requested mode, Kelvin/RGB/brightness/named color, mapped command list, running HA and integration versions, and anonymous context/parent links. Named aliases use `mode=color_preset`; old `effect: off` uses `mode=legacy_color_reset`. |
 | `Haven action: phase=started` | Coordinator execution begins; `queue_wait` measures only the wait since entity-level receipt, not an earlier HA semaphore wait. |
 | `Haven action: phase=accepted` / `error` | Before/after cached state, elapsed time, and `source=optimistic`; errors include HTTP status when available and whether cooldown blocked HTTP locally. |
-| `Haven poll` / `Haven poll state` | A separate trace links the two inventory GETs to their reported state, including mode, preset ID, Kelvin, and `color_preset`, with `source=inventory`. Only native patterns populate the diagnostic `effect` field. |
+| `Haven poll` / `Haven poll state` | A separate trace links the summary GET (or legacy inventory GETs) to their reported state, including mode, preset ID, Kelvin, and `color_preset`, with `source=inventory`. Only native patterns populate the diagnostic `effect` field. |
 | `Haven color configuration` | The entity's configured supported modes and white presets, explicitly labeled `capability_source=inherited_presets`. |
 
 Action traces propagate into executor work, linking SetColor and On to the same action. Target, context, and parent references use a random process-local keyed hash; the new records contain no raw account, entity, device, context, or user IDs. A boolean records whether a user context exists. These links can help compare manual actions and automation chains, but do not by themselves identify a particular automation or prove a loop. They change after restart. Existing Home Assistant/framework messages and other integrations may contain identifying information; review the complete log before sharing it.
 
-After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.20` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
+After updating and restarting Home Assistant, enable debug logging and look for `version=1.0.21` in a new HTTP-attempt record. This value comes from the imported client code, rather than rereading the downloaded manifest during each request. A successful command with `response_bytes=0` has an empty acknowledgment; a parsing error with a nonzero count needs further investigation without assuming that the body was empty.
 
 ### Manual color and temperature check
 
-1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.20`. Record the actual Home Assistant version and Haven device/controller model.
+1. Redownload the update, fully restart Home Assistant, and verify a new request log says `version=1.0.21`. Record the actual Home Assistant version and Haven device/controller model.
 2. Enable debug logging. For this check, start with the light on so a default brightness profile does not change the command sequence. Use **Color preset → Fire** and expect `set_color(12)` followed by `turn_on`. Then use **White temperature → 2700 K** and expect `set_color(1)` followed by `turn_on`. Check the physical light for both changes and compare Home Assistant's active preset/mode after reconciliation.
 3. Select **4400 K** and **5000 K** separately and expect IDs 6 and 8. Change only brightness and verify temperature mode is preserved. With the existing temperature slider or a service action, try **3200 K** and expect **3000 K**.
 4. Make a short series of rapid temperature changes, ending on **2700 K**. Stop interacting and let outstanding actions and a successful inventory refresh finish. Note whether the marker moves during command completion or only after the poll. This release still executes intermediate selections.
@@ -304,7 +310,7 @@ For an unresolved problem, [open an issue](https://github.com/pinskig/hass-haven
 
 ## AI-assisted development since the fork
 
-Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.20, including earlier approaches that later releases replaced.
+Geoffrey Pinski's work on this fork has used **ChatGPT and Codex** for code analysis, implementation, review, regression tests, and documentation. The merged early pull requests link to their Codex tasks. This section records the post-fork development history through 1.0.21, including earlier approaches that later releases replaced.
 
 The upstream **1.0.5** baseline already supplied zone/group controls, brightness and color mappings, named-color commands through HA's effect argument, token renewal, HACS installation, the 2025 API rewrite, staging endpoints, and session device-ID generation. Those are credited to the original and Redux projects. Part 3's changes are detailed below. Dates use **America/New_York** time; versions 1.0.6–1.0.13 all landed on October 31 locally, although GitHub's UTC dates cross into November 1.
 
@@ -463,6 +469,11 @@ The upstream `InformationSummaryWithAllZonesGroup` endpoint is a promising way t
 
 - Added the local Haven cooldown indicator and redacted Home Assistant diagnostics for running version, last successful inventory read, latest categorized error, and next eligible request. These read local state only; no provider traffic, polling, or schedules change.
 - Added all 32 verified solid colors in Haven app order, with exact RGB/scene restoration and nearest-swatch mapping for other RGB values. The five legacy color choices and white preset behavior remain available. Native patterns are unchanged and are not enabled for writes.
+
+### December 20, 2026 — Version 1.0.21
+
+- Verify the combined inventory against both legacy lists initially and when typed target IDs change. Compatible locations use one steady-state request; unsupported or incompatible summaries retain legacy inventory without repeat probing. Existing rate-limit and authentication behavior remains intact.
+- Report the provider's raw pattern rate for known active native patterns and recognize Christmas, July 4th, and Halloween in inventory. Do not infer rate units or send native pattern commands.
 
 ## Development tests
 

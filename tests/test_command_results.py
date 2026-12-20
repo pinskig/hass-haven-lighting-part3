@@ -177,6 +177,7 @@ class CommandResultTests(unittest.TestCase):
 
     def test_white_batch_uses_the_preceding_commands_white_preset(self):
         location = Location(self.credentials, 123, {"name": "Offline location"})
+        location._summary_eligible = False
         key = TargetKey(123, "Zone", 456)
         self.replies.extend([
             (200, [{"id": 456, "name": "Offline target", "isZone": True,
@@ -198,6 +199,7 @@ class CommandResultTests(unittest.TestCase):
 
     def test_white_rejects_arguments_before_any_batch_side_effect(self):
         location = Location(self.credentials, 123, {"name": "Offline location"})
+        location._summary_eligible = False
         key = TargetKey(123, "Zone", 456)
         with self.assertRaisesRegex(ApiError, "Invalid argument count"):
             location.execute_commands(key, [("turn_on", ()), ("set_white", (6,))])
@@ -205,6 +207,7 @@ class CommandResultTests(unittest.TestCase):
 
     def test_batch_keeps_successful_brightness_then_stops_on_color_failure(self):
         location = Location(self.credentials, 123, {"name": "Offline location"})
+        location._summary_eligible = False
         key = TargetKey(123, "Zone", 456)
         self.replies.extend([
             (200, [{"id": 456, "name": "Offline target", "isZone": True,

@@ -84,7 +84,10 @@ APP_RGB_TO_ID = {rgb: color_id for _, color_id, rgb in APP_STATIC_COLORS}
 
 # Read-only names for inventory and diagnostics. Pattern selection and rate
 # commands require a verified contract; these IDs alone are not sufficient.
-HAVEN_PATTERN_MAP = {"All Colors": 35, "Warm Colors": 33, "Cool Colors": 34}
+HAVEN_PATTERN_MAP = {
+    "All Colors": 35, "Warm Colors": 33, "Cool Colors": 34,
+    "Christmas": 36, "July 4th": 37, "Halloween": 38,
+}
 
 # Preserve the old effect: off compatibility behavior without treating these
 # static colors as native patterns or changing the namespace being reset.

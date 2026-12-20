@@ -70,7 +70,7 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
         calls=[], login_calls=[], login_status=200, login_retry_after=None,
         refresh_status=200, refresh_account_id=int(ACCOUNT_ID),
         command_status=None, command_retry_after=3600, command_success_status=200,
-        command_response_body=None,
+        command_response_body=None, use_summary=False,
         closed_sessions=[], closed_adapters=[],
     )
 
@@ -106,6 +106,8 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
             return response(200, {
                 "defaultLocationId": LOCATION_ID, "firstName": "Test", "lastName": "Account"
             }, url)
+        if path.startswith("/Location/InformationSummaryWithAllZonesGroup/") and not transport.use_summary:
+            return response(404, {}, url)
         if path.startswith("/Commands/") and transport.command_status is not None:
             return response(transport.command_status, {}, url, retry_after=transport.command_retry_after)
         data = haven_api.make_request(method, path, **kwargs)
@@ -153,7 +155,7 @@ def real_clients(monkeypatch, budget_transport):
 
 
 @pytest.fixture
-async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clients):
+async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clients, request):
     from custom_components.haven.runtime import async_get_account_store
 
     accounts = await async_get_account_store(hass)
@@ -161,14 +163,17 @@ async def real_loaded_entry(hass, entry, gate_clock, budget_transport, real_clie
     # Keep the real shared gate while removing incidental pacing delays from
     # these persistence tests; cooldown calculation and enforcement are intact.
     gate.min_request_interval = 0
+    budget_transport.use_summary = getattr(request, "param", False)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert real_clients.clients[-1].is_authenticated
-    assert {call[2] for call in budget_transport.calls} >= {
-        "/Auth/Authenticate", "/user/GetUserInfo",
+    summary = f"/Location/InformationSummaryWithAllZonesGroup/{LOCATION_ID}"
+    expected = [
+        "/Auth/Authenticate", "/user/GetUserInfo", summary,
         f"/LightAndZones/OrderedList/{LOCATION_ID}",
         f"/Group/AllGroupsByLocation/{LOCATION_ID}",
-    }
+    ]
+    assert [call[2] for call in budget_transport.calls] == expected
     yield SimpleNamespace(entry=entry, accounts=accounts, gate=gate, client=real_clients.clients[-1])
     if hass.config_entries.async_get_entry(entry.entry_id) is not None:
         await hass.config_entries.async_remove(entry.entry_id)
@@ -759,3 +764,62 @@ async def test_local_cooldown_status_and_native_diagnostics_never_call_haven(
     assert expired["next_eligible_provider_request"] is None
     assert expired["last_successful_inventory_read"] == healthy["last_successful_inventory_read"]
     assert len(budget_transport.calls) == before + 1
+
+@pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
+async def test_real_ha_verifies_inventory_then_reconciles_with_one_request(
+    hass, real_loaded_entry, budget_transport, gate_clock, haven_api
+):
+    """Use the actual HA entry, light service, and shared refresh scheduler."""
+    from custom_components.haven.havenlighting.summary_inventory import SUMMARY_ENDPOINT
+
+    entity_id = entity_for(hass)
+    inventory = f"{SUMMARY_ENDPOINT}/{LOCATION_ID}"
+    assert hass.states.get(entity_id).state == "off"
+    assert [path for _, method, path in budget_transport.calls if method == "GET"] == [
+        "/user/GetUserInfo", inventory, f"/LightAndZones/OrderedList/{LOCATION_ID}",
+        f"/Group/AllGroupsByLocation/{LOCATION_ID}",
+    ]
+    start = len(budget_transport.calls)
+    await hass.services.async_call("light", "turn_on", {"entity_id": entity_id}, blocking=True)
+    assert hass.states.get(entity_id).state == "on"
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("POST", "/Commands/On"),
+    ]
+    # Simulate a provider inventory result disagreeing with the acknowledgement.
+    haven_api.zones[0]["isOn"] = False
+    gate_clock.wall += 6
+    gate_clock.monotonic += 6
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await async_drain_scheduled_work(hass)
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("POST", "/Commands/On"), ("GET", inventory),
+    ]
+    assert hass.states.get(entity_id).state == "off"
+
+@pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
+async def test_real_ha_summary_propagates_read_only_native_pattern_rate(
+    hass, real_loaded_entry, budget_transport, haven_api
+):
+    """The optimized GET imports reported pattern state without writes."""
+    from custom_components.haven.havenlighting.summary_inventory import SUMMARY_ENDPOINT
+
+    entry = real_loaded_entry.entry
+    entity_id = entity_for(hass)
+    coordinator = hass.data["haven"][entry.entry_id]["coordinators"][0]
+    inventory = f"{SUMMARY_ENDPOINT}/{LOCATION_ID}"
+    haven_api.zones[0].update(isOn=True, colorId=35, patternSpeed=120)
+    start = len(budget_transport.calls)
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    assert hass.states.get(entity_id).attributes["haven_reported_pattern_rate"] == 120
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("GET", inventory),
+    ]
+
+    haven_api.zones[0]["colorId"] = 1
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    assert "haven_reported_pattern_rate" not in hass.states.get(entity_id).attributes
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("GET", inventory), ("GET", inventory),
+    ]

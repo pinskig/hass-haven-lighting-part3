@@ -86,8 +86,41 @@ class ModelTests(unittest.TestCase):
     def setUp(self):
         self.api = FakeApi()
         self.location = Location(self.api, 123456)
+        self.location._summary_eligible = False
         self.zone_key = TargetKey(123456, "Zone", 101)
         self.group_key = TargetKey(123456, "Group", 202)
+
+    def test_optional_pattern_rate_tracks_valid_reported_inventory_only(self):
+        self.api.zones = [zone(colorId=35, patternSpeed=120)]
+        self.api.groups = [group(colorId=33, patternSpeed="68")]
+        self.location.refresh_devices(True)
+        self.assertEqual(self.location.snapshot[self.zone_key].reported_pattern_rate, 120)
+        self.assertEqual(self.location.snapshot[self.group_key].reported_pattern_rate, 68)
+        for invalid in (None, 0, -1, True, 60.5, {"value": 60}, "1 min"):
+            with self.subTest(invalid=invalid):
+                self.api.zones = [zone(colorId=35, patternSpeed=invalid)]
+                self.location.refresh_devices(True)
+                self.assertIsNone(self.location.snapshot[self.zone_key].reported_pattern_rate)
+                self.assertEqual(self.location.snapshot[self.group_key].reported_pattern_rate, 68)
+        for other in (zone(colorId=11, patternSpeed=120),
+                      zone(isOn=False, colorId=35, patternSpeed=120)):
+            self.api.zones = [other]
+            self.location.refresh_devices(True)
+            self.assertIsNone(self.location.snapshot[self.zone_key].reported_pattern_rate)
+
+    def test_reported_holiday_patterns_accept_positive_rates_but_not_zero(self):
+        from havenlighting.colors import HAVEN_COLOR_MAP, PATTERN_BY_ID
+
+        for color, name, reported, expected in (
+            (36, "Christmas", 63, 63), (37, "July 4th", 120, 120), (38, "Halloween", 0, None),
+        ):
+            with self.subTest(pattern=name):
+                self.api.zones = [zone(colorId=color, patternSpeed=reported)]
+                self.location.refresh_devices(True)
+                self.assertEqual(PATTERN_BY_ID[color], name)
+                self.assertNotIn(name, HAVEN_COLOR_MAP)
+                self.assertEqual(self.location.snapshot[self.zone_key].reported_pattern_rate, expected)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.api.calls))
 
     def test_zone_and_group_with_the_same_number_remain_independent(self):
         self.api.groups = [group(101)]

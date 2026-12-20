@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, ClassVar
@@ -11,7 +12,12 @@ from ..credentials import Credentials
 from ..exceptions import ApiError
 from ..models import LightState, LocationData, TargetKey
 from ..parsing import parse_boolean, parse_integer, parse_name, parse_target_state
+from ..summary_inventory import SUMMARY_ENDPOINT, SummaryLocationMismatch, parse_inventory_summary
 from .light import Light
+
+
+_LOGGER = logging.getLogger(__name__)
+_UNSUPPORTED_SUMMARY_STATUS = frozenset({404, 405, 501})
 
 
 class Location:
@@ -41,6 +47,8 @@ class Location:
         self._state_lock = threading.RLock()
         self._refresh_generation = 0
         self._last_refresh_error: Exception | None = None
+        self._summary_eligible = True
+        self._verified_summary_keys: frozenset[TargetKey] | None = None
 
     @property
     def location_id(self) -> int:
@@ -170,36 +178,7 @@ class Location:
                 return
 
             try:
-                zone_response = self._credentials.make_request(
-                    "GET", f"/LightAndZones/OrderedList/{self._location_id}", use_prod_api=True
-                )
-                staged: dict[TargetKey, LightState] = {}
-                location_name = self._real_location_name
-                for item in self._collection(zone_response, "zones"):
-                    is_zone = parse_boolean(item.get("isZone"), "isZone")
-                    raw_name = item.get("locationName")
-                    if raw_name is not None and not (isinstance(raw_name, str) and not raw_name.strip()):
-                        candidate_name = parse_name(raw_name, "locationName")
-                        if not location_name:
-                            location_name = candidate_name
-                    if is_zone:
-                        state = parse_target_state(self._location_id, "Zone", item)
-                        self._stage_unique(staged, state)
-
-                # Any zones error stops before sending the second request.
-                group_response = self._credentials.make_request(
-                    "GET", f"/Group/AllGroupsByLocation/{self._location_id}", use_prod_api=True
-                )
-                for item in self._collection(group_response, "groups"):
-                    state = parse_target_state(
-                        self._location_id,
-                        "Group",
-                        item,
-                        id_field="groupId",
-                        name_field="groupName",
-                        brightness_fields=("brightnessId", "lightBrightnessId"),
-                    )
-                    self._stage_unique(staged, state)
+                staged, location_name = self._read_inventory()
 
                 # All parsing completed before the first live object changes.
                 # Keys cannot collide across endpoint kinds, and old snapshots
@@ -231,6 +210,79 @@ class Location:
                 raise
             finally:
                 self._refresh_generation += 1
+
+    def _read_inventory(self) -> tuple[dict[TargetKey, LightState], str | None]:
+        """Prefer one request, with a negative capability cache per location."""
+        if self._summary_eligible:
+            try:
+                response = self._credentials.make_request(
+                    "GET", f"{SUMMARY_ENDPOINT}/{self._location_id}", use_prod_api=True
+                )
+            except ApiError as error:
+                # Never turn auth failures, provider waits or network errors
+                # into a burst of additional requests.
+                if error.code not in _UNSUPPORTED_SUMMARY_STATUS:
+                    raise
+                self._summary_eligible = False
+                _LOGGER.debug("Haven inventory summary route unsupported; using legacy reads")
+            else:
+                try:
+                    summary, name = parse_inventory_summary(response, self._location_id)
+                except SummaryLocationMismatch:
+                    raise
+                except ApiError:
+                    self._summary_eligible = False
+                    _LOGGER.debug("Haven inventory summary schema incompatible; using legacy reads")
+                else:
+                    if summary.keys() == self._verified_summary_keys:
+                        return summary, name or self._real_location_name
+                    # An apparently valid summary can still omit an entire
+                    # kind of target. Check exact typed identity parity on
+                    # the first summary or a topology change. Publish the
+                    # legacy state on any comparison cycle.
+                    legacy, legacy_name = self._read_legacy_inventory()
+                    if summary.keys() == legacy.keys():
+                        self._verified_summary_keys = frozenset(summary)
+                    else:
+                        self._summary_eligible = False
+                        _LOGGER.debug("Haven inventory summary omitted or added targets; using legacy reads")
+                    return legacy, legacy_name
+        return self._read_legacy_inventory()
+
+    def _read_legacy_inventory(self) -> tuple[dict[TargetKey, LightState], str | None]:
+        """Retain the original pair of validated inventory reads."""
+        zone_response = self._credentials.make_request(
+            "GET", f"/LightAndZones/OrderedList/{self._location_id}", use_prod_api=True
+        )
+        staged: dict[TargetKey, LightState] = {}
+        location_name = self._real_location_name
+        for item in self._collection(zone_response, "zones"):
+            is_zone = parse_boolean(item.get("isZone"), "isZone")
+            raw_name = item.get("locationName")
+            if raw_name is not None and not (isinstance(raw_name, str) and not raw_name.strip()):
+                candidate_name = parse_name(raw_name, "locationName")
+                if not location_name:
+                    location_name = candidate_name
+            if is_zone:
+                state = parse_target_state(self._location_id, "Zone", item)
+                self._stage_unique(staged, state)
+
+        # Any zones error stops before sending the second request.
+        group_response = self._credentials.make_request(
+            "GET", f"/Group/AllGroupsByLocation/{self._location_id}", use_prod_api=True
+        )
+        for item in self._collection(group_response, "groups"):
+            state = parse_target_state(
+                self._location_id,
+                "Group",
+                item,
+                id_field="groupId",
+                name_field="groupName",
+                brightness_fields=("brightnessId", "lightBrightnessId"),
+            )
+            self._stage_unique(staged, state)
+
+        return staged, location_name
 
     @staticmethod
     def _stage_unique(staged: dict[TargetKey, LightState], state: LightState) -> None:
