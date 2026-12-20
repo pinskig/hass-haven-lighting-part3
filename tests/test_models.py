@@ -86,6 +86,7 @@ class ModelTests(unittest.TestCase):
     def setUp(self):
         self.api = FakeApi()
         self.location = Location(self.api, 123456)
+        self.location._summary_eligible = False
         self.zone_key = TargetKey(123456, "Zone", 101)
         self.group_key = TargetKey(123456, "Group", 202)
 

@@ -247,6 +247,10 @@ The light state is needed because scene reproduction skips a selector whose opti
 | Logs warn that Haven uses `device_registry.devices` as a mapping | Version 1.0.11 uses the supported registry iteration on newer Home Assistant versions while retaining compatibility with older versions. This warning is separate from command-response parsing errors. |
 | An API redirect is rejected | Check the configured API environment. Fixed endpoints reject redirects so login bodies are not forwarded and additional requests cannot bypass pacing. |
 
+### Inventory request compatibility
+
+For a compatible location, one inventory request returns both zones and groups. The integration validates identities, reported power, and the supported brightness scale before updating any light. Nested or standalone lights are not published as additional targets. An explicitly unsupported route or incompatible summary falls back to the two legacy inventory requests; the integration remembers that choice until the location's client is recreated. It does not fall back on authentication, rate limits, transport errors, or transient service failures. The App's summary format varies: this change does not claim support for new brightness scales or confirm physical output.
+
 ### Local cooldown status
 
 The **Haven cooldown** diagnostic binary sensor shows whether the local integration is holding provider requests. Find it under **Settings → Devices & services → Entities** or add it to a dashboard. The state updates from local data only (normally within 30 seconds); it does not poll Haven. If Home Assistant polling is disabled for the entry, use `homeassistant.update_entity` on the cooldown sensor to update it locally.

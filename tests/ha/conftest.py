@@ -94,6 +94,18 @@ class FakeHavenAPI:
         self.calls.append((method, path, deepcopy(kwargs)))
         if self.error is not None:
             raise self.error
+        if method == "GET" and path.startswith("/Location/InformationSummaryWithAllZonesGroup/"):
+            zones = []
+            for zone in self.zones:
+                if zone["isZone"]:
+                    zones.append({
+                        "zoneId": zone["id"], "name": zone["name"],
+                        "status": "ON" if zone["isOn"] else "OFF",
+                        "lightBrightnessId": zone["lightBrightnessId"],
+                        "colorId": zone["colorId"],
+                    })
+            return {"locationId": LOCATION_ID, "name": "Test location",
+                    "lights": [], "zones": zones, "groups": deepcopy(self.groups)}
         if method == "GET" and path.startswith("/LightAndZones/OrderedList/"):
             return deepcopy(self.zones)
         if method == "GET" and path.startswith("/Group/AllGroupsByLocation/"):
@@ -138,6 +150,7 @@ def client_factory(haven_api, monkeypatch):
             self.location = Location(
                 haven_api, LOCATION_ID, {"name": "Test location", "ownerName": "Test"}
             )
+            self.location._summary_eligible = False
             self.discover_locations = Mock(return_value={LOCATION_ID: self.location})
 
     class Factory:
