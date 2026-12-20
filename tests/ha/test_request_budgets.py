@@ -766,7 +766,7 @@ async def test_local_cooldown_status_and_native_diagnostics_never_call_haven(
     assert len(budget_transport.calls) == before + 1
 
 @pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
-async def test_real_ha_setup_and_command_reconcile_with_one_inventory_request(
+async def test_real_ha_verifies_inventory_then_reconciles_with_one_request(
     hass, real_loaded_entry, budget_transport, gate_clock, haven_api
 ):
     """Use the actual HA entry, light service, and shared refresh scheduler."""
@@ -795,3 +795,31 @@ async def test_real_ha_setup_and_command_reconcile_with_one_inventory_request(
         ("POST", "/Commands/On"), ("GET", inventory),
     ]
     assert hass.states.get(entity_id).state == "off"
+
+@pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
+async def test_real_ha_summary_propagates_read_only_native_pattern_rate(
+    hass, real_loaded_entry, budget_transport, haven_api
+):
+    """The optimized GET imports reported pattern state without writes."""
+    from custom_components.haven.havenlighting.summary_inventory import SUMMARY_ENDPOINT
+
+    entry = real_loaded_entry.entry
+    entity_id = entity_for(hass)
+    coordinator = hass.data["haven"][entry.entry_id]["coordinators"][0]
+    inventory = f"{SUMMARY_ENDPOINT}/{LOCATION_ID}"
+    haven_api.zones[0].update(isOn=True, colorId=35, patternSpeed=120)
+    start = len(budget_transport.calls)
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    assert hass.states.get(entity_id).attributes["haven_reported_pattern_rate"] == 120
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("GET", inventory),
+    ]
+
+    haven_api.zones[0]["colorId"] = 1
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    assert "haven_reported_pattern_rate" not in hass.states.get(entity_id).attributes
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("GET", inventory), ("GET", inventory),
+    ]

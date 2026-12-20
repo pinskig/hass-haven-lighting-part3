@@ -138,7 +138,7 @@ class Light:
         self._send_command("/Commands/On", changes={"is_on": True})
 
     def turn_off(self) -> None:
-        self._send_command("/Commands/Off", changes={"is_on": False})
+        self._send_command("/Commands/Off", changes={"is_on": False, "reported_pattern_rate": None})
 
     def set_brightness(self, level: int) -> None:
         level = parse_integer(level, "brightness", maximum=10)
@@ -150,7 +150,11 @@ class Light:
 
     def set_color(self, color_id: int) -> None:
         color_id = parse_integer(color_id, "colorId")
-        self._send_command("/Commands/SetColor", changes={"color_id": color_id}, colorId=color_id)
+        self._send_command(
+            "/Commands/SetColor",
+            changes={"color_id": color_id, "reported_pattern_rate": None},
+            colorId=color_id,
+        )
 
     def set_white(self) -> None:
         """Keep the current white preset or select the warm-white fallback."""

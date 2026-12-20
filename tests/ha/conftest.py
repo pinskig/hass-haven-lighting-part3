@@ -103,6 +103,7 @@ class FakeHavenAPI:
                         "status": "ON" if zone["isOn"] else "OFF",
                         "lightBrightnessId": zone["lightBrightnessId"],
                         "colorId": zone["colorId"],
+                        "patternSpeed": zone.get("patternSpeed"),
                     })
             return {"locationId": LOCATION_ID, "name": "Test location",
                     "lights": [], "zones": zones, "groups": deepcopy(self.groups)}
