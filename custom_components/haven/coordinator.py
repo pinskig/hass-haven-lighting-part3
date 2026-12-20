@@ -16,7 +16,9 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import COMMAND_REFRESH_DELAY, DEFAULT_POLL_INTERVAL, MINIMUM_POLL_RETRY_DELAY
+from .const import (
+    COMMAND_REFRESH_DELAY, CONF_SOLAR_POLLING, DEFAULT_POLL_INTERVAL, MINIMUM_POLL_RETRY_DELAY,
+)
 from .havenlighting.devices.location import Location
 from .havenlighting.exceptions import ApiError, AuthenticationError
 from .havenlighting.models import LightState, TargetKey
@@ -24,6 +26,7 @@ from .havenlighting.request_context import get_request_trace, new_request_trace,
 from .havenlighting.version import INTEGRATION_VERSION
 from .local_status import diagnostic_error
 from .runtime import async_get_account_store
+from .solar_polling import solar_poll_interval
 from .trace import (
     command_description, sanitize_action_description, state_description, target_reference,
 )
@@ -122,8 +125,13 @@ class HavenCoordinator(DataUpdateCoordinator[dict[TargetKey, LightState]]):
             self.last_diagnostic_error = diagnostic_error(error, "inventory")
             raise
 
-        self.last_inventory_success = datetime.now(timezone.utc)
-        self.update_interval = DEFAULT_POLL_INTERVAL
+        now = datetime.now(timezone.utc)
+        self.last_inventory_success = now
+        self.update_interval = (
+            solar_poll_interval(self.hass, now)
+            if self.config_entry.options.get(CONF_SOLAR_POLLING) is True
+            else DEFAULT_POLL_INTERVAL
+        )
         if _LOGGER.isEnabledFor(logging.DEBUG):
             for key in previous.keys() | data.keys():
                 _LOGGER.debug(
