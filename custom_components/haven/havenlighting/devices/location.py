@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 
 from ..colors import HAVEN_KELVIN_MAP, LEGACY_EFFECT_COLOR_IDS, PATTERN_BY_ID
 from ..credentials import Credentials
-from ..exceptions import ApiError
+from ..exceptions import ApiError, InventoryReadFailed
 from ..models import ControllerHealth, LightState, LocationData, TargetKey
 from ..parsing import parse_boolean, parse_integer, parse_name, parse_target_state
 from ..summary_inventory import (
@@ -90,6 +90,8 @@ class Location:
         response = credentials.make_request("GET", "/user/GetUserInfo", use_prod_api=True)
         if not isinstance(response, dict):
             raise ApiError("Invalid Haven user information response")
+        if response.get("success") is False:
+            raise ApiError("Haven reported unsuccessful location discovery")
         loc_id = parse_integer(response.get("defaultLocationId"), "defaultLocationId", minimum=1)
         owner_parts = []
         for field in ("firstName", "lastName"):
@@ -207,6 +209,9 @@ class Location:
                         else:
                             target._publish_state(state)
                         published[key] = target
+                    for key, old_target in self._lights.items():
+                        if key not in published:
+                            old_target._retire()
                     self._lights = published
                     self._real_location_name = location_name
                     self._last_refresh = time.monotonic()
@@ -252,6 +257,12 @@ class Location:
                     summary, name = parse_inventory_summary(response, self._location_id)
                 except SummaryLocationMismatch:
                     raise
+                except InventoryReadFailed:
+                    # An unsuccessful read cannot disprove compatibility once
+                    # the summary's targets have matched the legacy inventory.
+                    if self._verified_summary_keys is not None:
+                        raise
+                    self._summary_eligible = False
                 except ApiError:
                     self._summary_eligible = False
                     _LOGGER.debug("Haven inventory summary schema incompatible; using legacy reads")
@@ -265,6 +276,7 @@ class Location:
                     legacy, legacy_name = self._read_legacy_inventory()
                     if summary.keys() == legacy.keys():
                         self._verified_summary_keys = frozenset(summary)
+                        legacy_name = legacy_name or name
                     else:
                         self._summary_eligible = False
                         _LOGGER.debug("Haven inventory summary omitted or added targets; using legacy reads")
@@ -310,14 +322,13 @@ class Location:
     @staticmethod
     def _stage_unique(staged: dict[TargetKey, LightState], state: LightState) -> None:
         if state.key in staged:
-            raise ApiError(
-                f"Duplicate Haven {state.key.kind} ID {state.key.remote_id} "
-                f"in location {state.key.location_id}"
-            )
+            raise ApiError(f"Duplicate Haven {state.key.kind} in inventory")
         staged[state.key] = state
 
     @staticmethod
     def _collection(response: Any, source: str) -> list[dict[str, Any]]:
+        if isinstance(response, dict) and response.get("success") is False:
+            raise InventoryReadFailed(f"Haven {source} inventory read failed")
         if isinstance(response, list):
             items = response
         elif isinstance(response, dict) and isinstance(response.get("data"), list):

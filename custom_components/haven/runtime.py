@@ -6,8 +6,10 @@ import asyncio
 import hashlib
 from typing import Any
 
+from homeassistant import config_entries
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import dispatcher
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
@@ -38,7 +40,28 @@ class AccountGateStore:
         self._snapshots: dict[str, dict[str, Any]] = {}
         self._clients: set[HavenClient] = set()
         self._owners: dict[str, str] = {}
+        self._unsubscribe = dispatcher.async_dispatcher_connect(
+            hass, config_entries.SIGNAL_CONFIG_ENTRY_CHANGED, self._entry_changed
+        )
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._async_shutdown)
+
+    @callback
+    def _entry_changed(self, _change, entry: config_entries.ConfigEntry) -> None:
+        """HA skips the platform unload hook for an entry that never loaded."""
+        if (
+            entry.domain != DOMAIN
+            or entry.disabled_by is None
+            or entry.state is not config_entries.ConfigEntryState.NOT_LOADED
+        ):
+            return
+        entries = self.hass.data.get(DOMAIN, {})
+        runtime = entries.get(entry.entry_id)
+        if runtime is None or runtime["coordinators"]:
+            return
+        # Detach synchronously so a new setup cannot reuse the closing client.
+        entries.pop(entry.entry_id)
+        self.release_account(entry.data["email"], entry.entry_id)
+        self.hass.async_create_task(self.async_close_client(runtime["client"]))
 
     async def async_load(self) -> None:
         async with self._load_lock:
@@ -123,6 +146,7 @@ class AccountGateStore:
             self._saved_revision = revision
 
     async def _async_shutdown(self, _event: Any) -> None:
+        self._unsubscribe()
         clients = tuple(self._clients)
         if clients:
             await asyncio.gather(*(self.async_close_client(client) for client in clients))

@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import Entity
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
@@ -325,6 +326,54 @@ async def test_immutable_snapshots_suppress_only_unchanged_updates(
         remove()
 
 
+async def test_one_power_change_only_writes_the_affected_light(
+    hass, loaded_entry, haven_api, monkeypatch
+):
+    coordinator = hass.data["haven"][loaded_entry.entry_id]["coordinators"][0]
+    haven_api.zones.extend(haven_api.zone(i, f"Garden {i}") for i in range(102, 111))
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    assert len(hass.states.async_all("light")) == 10
+    assert len(hass.states.async_all("select")) == 20
+
+    writes = []
+    original_write = Entity.async_write_ha_state
+
+    def record_write(entity):
+        if getattr(entity, "coordinator", None) is coordinator:
+            writes.append(entity.entity_id)
+        original_write(entity)
+
+    monkeypatch.setattr(Entity, "async_write_ha_state", record_write)
+    haven_api.zones[0]["isOn"] = True
+    await coordinator.async_refresh()
+    await async_drain_scheduled_work(hass)
+    assert writes == [entity_for(hass)]
+    assert hass.states.get(entity_for(hass)).state == "on"
+
+
+async def test_duplicate_inventory_log_omits_ids_and_entities_recover(
+    hass, loaded_entry, haven_api, caplog
+):
+    coordinator = hass.data["haven"][loaded_entry.entry_id]["coordinators"][0]
+    entities = hass.states.async_all("light") + hass.states.async_all("select")
+    previous = {state.entity_id: state.state for state in entities}
+    duplicate = haven_api.zone(9876543, "Duplicate")
+    haven_api.zones.extend([duplicate, duplicate])
+    await coordinator.async_refresh()
+    errors = [message for message in caplog.messages if "Duplicate Haven" in message]
+    assert errors
+    for message in errors:
+        assert str(LOCATION_ID) not in message
+        assert str(duplicate["id"]) not in message
+    assert all(hass.states.get(key).state == "unavailable" for key in previous)
+
+    # Availability must change even when every light attribute is identical.
+    del haven_api.zones[-2:]
+    await coordinator.async_refresh()
+    assert {key: hass.states.get(key).state for key in previous} == previous
+
+
 async def test_legacy_migration_keeps_entity_id_device_id_and_user_metadata(
     hass, entry, client_factory
 ):
@@ -367,6 +416,46 @@ async def test_legacy_migration_keeps_entity_id_device_id_and_user_metadata(
     assert migrated_device.area_id == area.id
     assert migrated_device.via_device_id == controller.id
     assert devices.async_get(controller.id) is not None
+
+
+@pytest.mark.parametrize(
+    "controller_case", ["foreign_owner", "multiple_locations", "foreign_account"]
+)
+async def test_legacy_migration_requires_one_owned_controller_identity(
+    hass, entry, client_factory, other_entry, controller_case
+):
+    """A matching raw number alone cannot establish which location was intended."""
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    owner = other_entry if controller_case == "foreign_owner" else entry
+    identifiers = {("haven", str(LOCATION_ID))}
+    if controller_case == "multiple_locations":
+        identifiers.add(("haven", str(LOCATION_ID + 1)))
+    elif controller_case == "foreign_account":
+        identifiers.add(("haven", f"haven:other:location:{LOCATION_ID}"))
+    controller = devices.async_get_or_create(
+        config_entry_id=owner.entry_id, identifiers=identifiers,
+        name="Existing location", model="Haven Controller/Location",
+    )
+    device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("haven", "101")},
+        name="Existing zone", model="Haven Zone",
+    )
+    devices.async_update_device(device.id, via_device_id=controller.id)
+    original = entities.async_get_or_create(
+        "light", "haven", "haven_light_101", config_entry=entry,
+        device_id=device.id, suggested_object_id="keep_existing_zone",
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert devices.async_get(controller.id).identifiers == identifiers
+    assert devices.async_get(device.id).via_device_id == controller.id
+    assert devices.async_get(device.id).identifiers == {("haven", "101")}
+    assert entities.async_get(original.entity_id).unique_id == "haven_light_101"
+    assert entities.async_get(original.entity_id).device_id == device.id
+    assert entity_for(hass) != original.entity_id
+    assert hass.states.get(entity_for(hass)).state == "off"
 
 
 async def test_ambiguous_legacy_identity_is_retained_without_guessing(

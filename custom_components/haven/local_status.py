@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from math import ceil
 
 from .const import DOMAIN
-from .havenlighting.exceptions import ApiError, AuthenticationError
+from .havenlighting.exceptions import ApiError, AuthenticationError, TransportError
 from .havenlighting.version import INTEGRATION_VERSION
 from .runtime import async_get_account_store
 
@@ -14,12 +14,14 @@ def diagnostic_error(error: Exception, source: str) -> dict:
     """Record only fixed labels, not exception text, payloads, or identifiers."""
     if isinstance(error, AuthenticationError):
         category = "authentication"
+    elif isinstance(error, TransportError):
+        category = "transport_error"
     elif isinstance(error, ApiError):
         category = {
             409: "conflict",
             429: "rate_limited",
             503: "service_unavailable",
-        }.get(error.code, "transport_error" if error.code is None else "api_error")
+        }.get(error.code, "api_error")
     else:
         category = "unexpected_error"
     return {"category": category, "source": source, "at": datetime.now(timezone.utc)}

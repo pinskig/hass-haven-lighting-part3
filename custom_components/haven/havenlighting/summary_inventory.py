@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from .exceptions import ApiError
+from .exceptions import ApiError, InventoryReadFailed
 from .models import ControllerHealth, LightState, TargetKey
 from .parsing import parse_integer, parse_name, parse_target_state
 
@@ -18,7 +18,7 @@ def _validate_summary_location(response: Any, location_id: int) -> None:
     if not isinstance(response, dict):
         raise ApiError("Haven summary must be an object")
     if response.get("success") is False:
-        raise ApiError("Haven summary reports unsuccessful inventory")
+        raise InventoryReadFailed("Haven summary reports unsuccessful inventory")
     if parse_integer(response.get("locationId"), "locationId", minimum=1) != location_id:
         raise SummaryLocationMismatch("Haven summary belongs to another location")
 

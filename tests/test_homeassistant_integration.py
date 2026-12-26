@@ -44,6 +44,7 @@ class UpdateFailed(HomeAssistantError):
 class ConfigEntry:
     def __init__(self):
         self.entry_id = "test-entry"
+        self.pref_disable_polling = False
         self.options = {}
         self.data = {"email": "test@example.invalid", "password": "test-password"}
 
@@ -212,7 +213,7 @@ def framework_modules():
         "homeassistant.helpers.debounce", "homeassistant.helpers.update_coordinator",
         "homeassistant.helpers.entity_registry", "homeassistant.helpers.device_registry",
         "homeassistant.helpers.entity_platform", "homeassistant.helpers.entity",
-        "homeassistant.helpers.storage",
+        "homeassistant.helpers.storage", "homeassistant.helpers.dispatcher",
         "homeassistant.data_entry_flow", "voluptuous",
     ]
     modules = {name: ModuleType(name) for name in names}

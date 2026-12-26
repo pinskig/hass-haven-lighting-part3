@@ -15,9 +15,10 @@ import sys
 import threading
 import traceback
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import requests
+from urllib3.exceptions import ProtocolError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "haven"))
 
@@ -211,6 +212,23 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(credentials._refresh_token, "audit-refresh")
         self.assertIs(light.state, previous)
 
+    def test_new_sign_in_cannot_rebind_an_existing_light_to_another_account(self):
+        credentials = self.credentials(RequestGate(min_request_interval=0))
+        light = self.light(credentials)
+        self.replies.extend([
+            (200, {"token": "other-token", "id": 124}, {}),
+            (200, {}, {}),
+            (200, {"token": "renewed-token", "id": "123"}, {}),
+        ])
+        with self.assertRaises(AuthenticationError):
+            credentials.authenticate("other@example.invalid", "DUMMY_PASSWORD")
+        self.assertEqual(credentials.account_id, "123")
+        self.assertEqual(credentials._refresh_token, "audit-refresh")
+        light.turn_on()
+        self.assertEqual(self.sent[-1][1].headers["Authorization"], "Bearer audit-token")
+        self.assertTrue(credentials.authenticate("original@example.invalid", "DUMMY_PASSWORD"))
+        self.assertEqual(credentials._token, "renewed-token")
+
     def test_command_opt_in_never_applies_to_token_refresh(self):
         credentials = self.credentials(RequestGate(min_request_interval=0))
         light = self.light(credentials)
@@ -241,6 +259,31 @@ class TransportTests(unittest.TestCase):
                 self.assertEqual(gate.rate_limit_remaining, 3600 if limited else 0)
                 self.assertIs(light.state, previous)
                 self.assertEqual(len(self.sent), before + 1)
+
+    def test_cooldown_survives_disconnect_after_response_headers(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                credentials = self.credentials()
+                response = requests.Response()
+                response.status_code = status
+                response.headers["Retry-After"] = "1800"
+                # Leave the body unread so Requests would fail on eager buffering.
+                response.raw = Mock(spec=["stream", "close", "release_conn"])
+                response.raw.stream.side_effect = ProtocolError("incomplete response")
+                with patch.object(
+                    requests.adapters.HTTPAdapter, "send", return_value=response
+                ) as send:
+                    with self.assertRaises(ApiError) as failed:
+                        self.light(credentials).turn_on()
+                    self.assertEqual(failed.exception.code, status)
+                    self.assertEqual(failed.exception.retry_after, 1800)
+                    response.raw.stream.assert_not_called()
+                    response.raw.close.assert_called_once()
+                    with self.assertRaises(ApiError) as blocked:
+                        credentials.make_request("GET", "/poll")
+                    self.assertTrue(blocked.exception.rate_limited_locally)
+                    self.assertEqual(blocked.exception.retry_after, 1800)
+                    send.assert_called_once()
 
     def test_json_decode_errors_omit_body_headers_ids_and_query_values(self):
         credentials = self.credentials(RequestGate(min_request_interval=0))
@@ -289,6 +332,25 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(int(request.headers["Content-Length"]), len(request.body))
         # The helper seeds an old bearer token; anonymous login must omit it.
         self.assertNotIn("Authorization", request.headers)
+
+    def test_explicit_failure_does_not_replace_credentials_or_retry_a_command(self):
+        credentials = self.credentials(RequestGate(min_request_interval=0))
+        failure = {"success": False, "token": "discard-me", "id": 123}
+        self.replies.extend([(200, failure, {}), (401, {}, {}), (200, failure, {})])
+        with self.assertRaises(ApiError):
+            credentials.authenticate("offline@example.invalid", "DUMMY_PASSWORD")
+        self.assertEqual(credentials._token, "audit-token")
+        with self.assertRaises(ApiError):
+            self.light(credentials).turn_on()
+        self.assertEqual(credentials._token, "audit-token")
+        self.assertEqual(len(self.sent), 3)
+
+    def test_failed_discovery_ignores_embedded_location_id(self):
+        from havenlighting.devices.location import Location
+
+        self.replies.append((200, {"success": False, "defaultLocationId": 42}, {}))
+        with self.assertRaises(ApiError):
+            Location.discover(self.credentials())
 
     def test_unsafe_bearer_tokens_are_rejected_before_use_or_replacement(self):
         credentials = self.credentials(RequestGate(min_request_interval=0))
@@ -465,6 +527,24 @@ class TransportTests(unittest.TestCase):
         second.make_request("GET", "/second")
         self.assertGreaterEqual(self.sent[1][3] - self.sent[0][3], 1.0)
         self.assertIsNot(self.sent[0][0], self.sent[1][0])
+
+    def test_repeated_429s_honor_the_floor_and_round_longer_waits_up(self):
+        credentials = self.credentials()
+        for header, delay in (
+            ("1e9", 900),
+            ("1_000", 900),
+            ("60", 900),
+            (" 001200.000 ", 1200),
+            ("1200.00000000000001", 1201),
+            ("0" * 5000 + "1801", 1801),
+        ):
+            with self.subTest(header=header):
+                self.replies.append((429, {}, {"Retry-After": header}))
+                with self.assertRaises(ApiError) as limited:
+                    credentials.make_request("GET", "/poll")
+                self.assertFalse(limited.exception.rate_limited_locally)
+                self.assertEqual(limited.exception.retry_after, delay)
+                self.clock.advance(delay)
 
     def test_repeated_rate_limit_reschedules_fresh_reads_without_replaying_commands(self):
         gate = RequestGate(min_request_interval=0)

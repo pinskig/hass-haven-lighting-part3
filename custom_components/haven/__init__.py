@@ -53,7 +53,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime["authentication_required"] = True
         raise ConfigEntryAuthFailed(str(error)) from error
     except ApiError as error:
-        runtime["setup_diagnostic_error"] = diagnostic_error(error, "setup")
+        if not error.rate_limited_locally:
+            runtime["setup_diagnostic_error"] = diagnostic_error(error, "setup")
         await accounts.async_flush()
         failure = ConfigEntryNotReady(str(error))
         failure.retry_after = error.retry_after
@@ -71,6 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # conflict. A platform setup failure alone can otherwise be logged
             # by HA while the parent entry still appears successfully loaded.
             async_prepare_registries(hass, entry, coordinators, set())
+        runtime["inventory_watchers"] = {}
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except (Exception, asyncio.CancelledError) as error:
         errors = [c.last_diagnostic_error for c in coordinators if c.last_diagnostic_error]
@@ -80,6 +82,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             runtime["authentication_required"] = True
         for coordinator in coordinators:
             await coordinator.async_shutdown()
+        runtime.pop("inventory_watchers", None)
         runtime["coordinators"] = []
         if isinstance(error, ConfigEntryError) and not isinstance(error, ConfigEntryAuthFailed):
             entries.pop(entry.entry_id, None)

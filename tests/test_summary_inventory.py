@@ -66,6 +66,15 @@ class SummaryInventoryTests(OfflineHavenTest):
         self.assertIn("/Group/AllGroupsByLocation/", paths[2])
         self.assertEqual(paths[0], paths[3])
 
+    def test_first_inventory_uses_verified_location_name_before_owner_fallback(self):
+        self.request.side_effect = [
+            response(data={"defaultLocationId": 12345, "firstName": "Account owner"}),
+            *verification_replies(),
+        ]
+        location = Location.discover(self.credentials)[12345]
+        location.refresh_devices()
+        self.assertEqual(location.name, "Test location")
+
     def test_unsupported_and_incompatible_summaries_fall_back_only_once(self):
         unsupported_scale = summary()
         unsupported_scale["zones"][0]["lightBrightnessId"] = 62
@@ -111,20 +120,25 @@ class SummaryInventoryTests(OfflineHavenTest):
                             for call in self.request.call_args_list[3:]))
 
     def test_transient_and_auth_failures_leave_cached_state_without_fallback(self):
+        recovered = summary()
+        recovered["zones"][0]["status"] = "ON"
         for failed_reply, error_type in (
             (response(403), ApiError),
             (response(500), ApiError),
+            (response(data={**summary(), "success": False}), ApiError),
             (requests.Timeout("synthetic timeout"), ApiError),
         ):
             with self.subTest(failed_reply=failed_reply):
                 self.request.reset_mock()
                 location = Location(self.credentials, 12345)
-                self.request.side_effect = [*verification_replies(), failed_reply, response(data=summary())]
+                self.request.side_effect = [*verification_replies(), failed_reply, response(data=recovered)]
                 initial = location.refresh_and_snapshot()
                 with self.assertRaises(error_type):
                     location.refresh_devices(force=True)
                 self.assertEqual(location.snapshot, initial)
+                self.assertEqual(self.request.call_count, 4)
                 location.refresh_devices(force=True)
+                self.assertTrue(location.snapshot[self.zone_key].is_on)
                 self.assertEqual(self.request.call_count, 5)
                 self.assertTrue(all(SUMMARY_ENDPOINT in call.args[1]
                                     for call in self.request.call_args_list[3:]))
@@ -165,6 +179,7 @@ class SummaryInventoryTests(OfflineHavenTest):
         for _ in range(2):
             self.assertEqual(set(self.location.refresh_and_snapshot(force=True)),
                              {self.zone_key, self.group_key})
+        self.assertNotEqual(self.location.name, "Test location")
         self.assertEqual(self.request.call_count, 5)
         self.assertEqual(sum(SUMMARY_ENDPOINT in call.args[1]
                              for call in self.request.call_args_list), 1)

@@ -41,6 +41,7 @@ class Light:
 
         self._credentials = credentials
         self._key = state.key
+        self._retired = False
         self._state = state
         self._operation_lock = operation_lock if operation_lock is not None else threading.Lock()
         self._state_lock = state_lock if state_lock is not None else threading.RLock()
@@ -118,10 +119,16 @@ class Light:
             self._publish_state(candidate)
             return previous != candidate
 
+    def _retire(self) -> None:
+        """Called during inventory publication under the shared operation lock."""
+        self._retired = True
+
     def _send_command(self, endpoint: str, *, changes: dict[str, Any], **values: Any) -> None:
         # Shared with the location's full poll, so an older poll cannot publish
         # over a command that completed while its network requests were pending.
         with self._operation_lock:
+            if self._retired:
+                raise ApiError("Haven target is no longer in this location's inventory")
             payload = {"id": self.id, "type": self.kind, **values}
             response = self._credentials.make_request(
                 "POST", endpoint, json=payload, use_prod_api=True, allow_empty_response=True

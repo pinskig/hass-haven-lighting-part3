@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -27,7 +27,7 @@ from .havenlighting.colors import (
 )
 from .havenlighting.models import TargetKey
 from .registry import (
-    COLOR_PRESET_SUFFIX, WHITE_TEMPERATURE_SUFFIX, async_watch_inventory, entity_unique_id,
+    COLOR_PRESET_SUFFIX, WHITE_TEMPERATURE_SUFFIX, async_sync_device_name, async_watch_inventory, entity_unique_id,
 )
 
 WHITE_TEMPERATURE_OPTIONS = {f"{kelvin} K": kelvin for kelvin in HAVEN_KELVIN_MAP}
@@ -65,6 +65,7 @@ class _HavenPresetSelect(CoordinatorEntity[HavenCoordinator], SelectEntity):
         super().__init__(coordinator)
         self._key = key
         self._last_name = coordinator.data[key].name
+        self._last_view = (self.available, self._last_name, self.current_option)
         self._light_unique_id = entity_unique_id(coordinator.account_id, key)
         self._attr_unique_id = f"{self._light_unique_id}:{self._unique_id_suffix}"
         self._attr_device_info = DeviceInfo(
@@ -80,15 +81,16 @@ class _HavenPresetSelect(CoordinatorEntity[HavenCoordinator], SelectEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        if updated := (self.coordinator.data or {}).get(self._key):
-            if updated.name != self._last_name:
-                self._attr_device_info = {**self._attr_device_info, "name": updated.name}
-                if self.registry_entry is not None and self.registry_entry.device_id:
-                    dr.async_get(self.hass).async_update_device(
-                        self.registry_entry.device_id, name=updated.name
-                    )
-                self._last_name = updated.name
+        updated = (self.coordinator.data or {}).get(self._key)
+        view = (self.available, updated.name if updated else None, self.current_option)
+        if view == self._last_view:
+            return
+        if updated is not None and updated.name != self._last_name:
+            self._attr_device_info = {**self._attr_device_info, "name": updated.name}
+            async_sync_device_name(self.hass, self.registry_entry, updated.name)
+            self._last_name = updated.name
         super()._handle_coordinator_update()
+        self._last_view = view
 
     async def _async_turn_on(self, parameters: dict[str, int | str]) -> None:
         """Dispatch a preset through the enabled light without approximating it."""

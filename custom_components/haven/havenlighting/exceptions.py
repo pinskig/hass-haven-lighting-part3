@@ -22,6 +22,15 @@ class ApiError(HavenException):
         self.rate_limited_locally = rate_limited_locally
         super().__init__(message, code=code)
 
+
+class TransportError(ApiError):
+    """A connection or transfer failed before a complete response was read."""
+
+
+class InventoryReadFailed(ApiError):
+    """The provider explicitly marked the inventory read unsuccessful."""
+
+
 class AuthenticationError(HavenException):
     """Raised when authentication fails or is required but missing."""
     pass

@@ -1,7 +1,7 @@
 """Account-scoped request pacing and provider cooldowns.
 
 The gate outlives individual clients, setup flows, and integration reloads.
-Persistence contains only a retry deadline/status and backoff counter, never
+Persistence contains only a retry deadline/status and a 429 counter, never
 credentials. Wall-clock deadlines are converted to monotonic time on restore.
 """
 
@@ -21,6 +21,7 @@ class RequestGate:
     """Serialize all requests for an account and preserve its provider budget."""
 
     DEFAULT_REQUEST_INTERVAL = 1.0
+    # Deprecated public constant retained for standalone client imports.
     RATE_LIMIT_BACKOFF_STEPS = (60, 300, 900)
     RATE_LIMIT_RETRY_FLOOR = 15 * 60
     STABLE_SUCCESS_THRESHOLD = 3
@@ -130,16 +131,15 @@ class RequestGate:
             self._next_request_at = time.monotonic() + self.min_request_interval
 
     def record_rate_limit(self, retry_after: int | None) -> int:
-        """Escalate only an actual HTTP 429, never a locally rejected attempt."""
+        """Count real 429s and honor the longer of the floor and provider wait."""
         with self.lock:
             self._consecutive_429 += 1
             self._consecutive_successes = 0
-            step = min(self._consecutive_429 - 1, len(self.RATE_LIMIT_BACKOFF_STEPS) - 1)
-            delay = max(self.RATE_LIMIT_RETRY_FLOOR, self.RATE_LIMIT_BACKOFF_STEPS[step], retry_after or 0)
+            delay = max(self.RATE_LIMIT_RETRY_FLOOR, retry_after or 0)
             return self._defer(429, delay)
 
     def record_service_unavailable(self, retry_after: int) -> int:
-        """Honor a 503 deadline without increasing the 429 escalation counter."""
+        """Honor a 503 deadline without increasing the 429 counter."""
         with self.lock:
             self._consecutive_successes = 0
             return self._defer(503, retry_after)
@@ -154,7 +154,7 @@ class RequestGate:
         return self.rate_limit_remaining
 
     def record_error(self) -> None:
-        """Require consecutive successes before resetting 429 escalation."""
+        """Require consecutive successes before resetting the 429 counter."""
         with self.lock:
             self._consecutive_successes = 0
 

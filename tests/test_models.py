@@ -217,14 +217,37 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.location.snapshot, old)
         self.assertIs(self.location.lights[self.zone_key], target)
 
+    def test_failed_inventory_envelopes_preserve_the_previous_snapshot(self):
+        old = self.location.refresh_and_snapshot(True)
+        for source, zones, groups, expected_calls in (
+            ("zones", {"success": False, "data": []}, [group()], 1),
+            ("groups", [zone(isOn=False)], {"success": False, "data": [group(303)]}, 2),
+        ):
+            with self.subTest(source=source):
+                self.api.calls.clear()
+                self.api.zones, self.api.groups = zones, groups
+                with self.assertRaises(ApiError):
+                    self.location.refresh_devices(True)
+                self.assertEqual(len(self.api.calls), expected_calls)
+                self.assertEqual(self.location.snapshot, old)
+
+    def test_successful_empty_inventory_envelopes_clear_previous_targets(self):
+        self.assertTrue(self.location.refresh_and_snapshot(True))
+        self.api.zones = {"success": True, "data": []}
+        self.api.groups = {"data": []}
+        self.assertEqual(self.location.refresh_and_snapshot(True), {})
+
     def test_duplicate_keys_within_either_collection_are_rejected(self):
         old = self.location.refresh_and_snapshot(True)
         for zones, groups in [([zone(101), zone("101")], [group()]),
                               ([zone()], [group(202), group("202")])]:
             with self.subTest(zones=zones, groups=groups):
                 self.api.zones, self.api.groups = zones, groups
-                with self.assertRaisesRegex(ApiError, "Duplicate Haven"):
+                with self.assertRaisesRegex(ApiError, "Duplicate Haven") as raised:
                     self.location.refresh_devices(True)
+                for key in old:
+                    self.assertNotIn(str(key.remote_id), str(raised.exception))
+                self.assertNotIn(str(self.location.location_id), str(raised.exception))
                 self.assertEqual(self.location.snapshot, old)
 
     def test_successful_commands_replace_state_only_after_acceptance(self):
@@ -435,6 +458,21 @@ class ModelTests(unittest.TestCase):
             [method for method, _, _ in self.api.calls],
             ["GET", "GET", "POST", "POST", "GET", "GET"],
         )
+
+    def test_removed_light_handle_stays_retired_when_same_id_returns(self):
+        old = self.location.get_lights()[self.zone_key]
+        for rows in ([], [zone(isOn=False)]):
+            self.api.zones = rows
+            self.location.refresh_devices(force=True)
+            with self.assertRaises(ApiError):
+                old.turn_on()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.api.calls))
+
+        current = self.location.lights[self.zone_key]
+        self.assertIsNot(current, old)
+        current.turn_on()
+        self.assertTrue(self.location.snapshot[self.zone_key].is_on)
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.api.calls), 1)
 
     def test_batch_resolves_current_target_after_a_queued_removal_poll(self):
         observed = ObservedLock(notify_at=3, reentrant=True)

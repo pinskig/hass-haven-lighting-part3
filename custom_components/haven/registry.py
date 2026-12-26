@@ -48,6 +48,16 @@ def _exclusively_owned(device, entry_id: str) -> bool:
     return device.config_entries == {entry_id}
 
 
+def _matches_controller(device, entry_id: str, account_id: str, location_id: int) -> bool:
+    """Use a controller as migration evidence only when all its Haven IDs agree."""
+    if device.model != "Haven Controller/Location" or not _exclusively_owned(device, entry_id):
+        return False
+    identifiers = set(_haven_identifiers(device))
+    return bool(identifiers) and identifiers <= {
+        str(location_id), location_identifier(account_id, location_id)
+    }
+
+
 def _foreign_entity(entities: er.EntityRegistry, entry_id: str, unique_id: str) -> str | None:
     """Check every entity that will be registered, including detached selectors."""
     for domain, uid in (
@@ -68,12 +78,32 @@ def async_watch_inventory(
     coordinator: HavenCoordinator,
     add_targets: Callable[[list[TargetKey]], None],
 ) -> None:
-    """Discover safe additions for one platform, retrying blocked targets on release."""
+    """Subscribe a platform to safe inventory additions for this coordinator."""
     runtime = hass.data[DOMAIN][entry.entry_id]
     warned = runtime.setdefault("registry_warnings", set())
-    known: set[TargetKey] = set()
+    # Entry setup prepared the initial targets before forwarding either platform.
+    # Share the same safe set and conflict listeners across lights and selectors.
+    watchers = runtime["inventory_watchers"]
+    if coordinator in watchers:
+        watchers[coordinator](add_targets)
+        return
+    known = set(coordinator.data or {})
+    subscribers: list[Callable[[list[TargetKey]], None]] = []
+    deferred: list[tuple[Callable[[list[TargetKey]], None], set[TargetKey]]] = []
     blocked: dict[TargetKey, str] = {}
     listening = False
+
+    def ordered(keys: set[TargetKey]) -> list[TargetKey]:
+        return sorted(keys, key=lambda key: (key.kind, key.remote_id))
+
+    @callback
+    def subscribe(add: Callable[[list[TargetKey]], None]) -> None:
+        subscribers.append(add)
+        initial = known.intersection(coordinator.data or {})
+        if missing := known - initial:
+            deferred.append((add, missing))
+        if initial:
+            add(ordered(initial))
 
     @callback
     def registry_changed(event) -> None:
@@ -92,6 +122,11 @@ def async_watch_inventory(
         nonlocal listening
         if not coordinator.last_update_success:
             return
+        # A later subscriber can miss approved targets while they are absent.
+        for add, missing in deferred:
+            if returned := missing.intersection(coordinator.data or {}):
+                add(ordered(returned))
+                missing.difference_update(returned)
         added = (coordinator.data or {}).keys() - known - blocked.keys()
         if not added:
             return
@@ -107,10 +142,24 @@ def async_watch_inventory(
             added.difference_update(conflicts)
         if added:
             known.update(added)
-            add_targets(sorted(added, key=lambda key: (key.kind, key.remote_id)))
+            keys = ordered(added)
+            for add in subscribers:
+                add(keys)
 
+    watchers[coordinator] = subscribe
     entry.async_on_unload(coordinator.async_add_listener(add_new_entities))
-    add_new_entities()
+    subscribe(add_targets)
+
+
+@callback
+def async_sync_device_name(hass: HomeAssistant, registry_entry, name: str) -> None:
+    """The light and both selectors share one device, even if one is disabled."""
+    if registry_entry is None or not registry_entry.device_id:
+        return
+    registry = dr.async_get(hass)
+    device = registry.async_get(registry_entry.device_id)
+    if device is not None and device.name != name:
+        registry.async_update_device(device.id, name=name)
 
 
 @callback
@@ -192,12 +241,11 @@ def async_prepare_registries(
         identifier = (DOMAIN, location_identifier(coordinator.account_id, location.location_id))
         parent = by_identifier.get(identifier)
         legacy = by_identifier.get((DOMAIN, str(location.location_id)))
-        if (
-            parent is None
-            and legacy is not None
-            and legacy.model == "Haven Controller/Location"
-            and _exclusively_owned(legacy, entry.entry_id)
+        if legacy is not None and not _matches_controller(
+            legacy, entry.entry_id, coordinator.account_id, location.location_id
         ):
+            legacy = None
+        if parent is None and legacy is not None:
             parent = devices.async_update_device(
                 legacy.id,
                 new_identifiers=(legacy.identifiers - {(DOMAIN, str(location.location_id))})
@@ -212,8 +260,9 @@ def async_prepare_registries(
                 model="Haven Controller/Location",
             )
         parents[location.location_id] = parent.id
-        parent_locations[parent.id] = location.location_id
-        if legacy is not None and legacy.model == "Haven Controller/Location":
+        if _matches_controller(parent, entry.entry_id, coordinator.account_id, location.location_id):
+            parent_locations[parent.id] = location.location_id
+        if legacy is not None:
             parent_locations[legacy.id] = location.location_id
         for key, state in (coordinator.data or {}).items():
             if new_targets is not None and (key not in new_targets or key in conflicts):
@@ -236,24 +285,10 @@ def async_prepare_registries(
         legacy_device = devices.async_get(entity.device_id) if entity.device_id else None
         kinds = {"Haven Zone": "Zone", "Haven Group": "Group"}
         kind = kinds.get(legacy_device.model) if legacy_device else None
+        # An absent or conflicting controller cannot establish identity.
         location_id = None
         if legacy_device is not None and legacy_device.via_device_id:
             location_id = parent_locations.get(legacy_device.via_device_id)
-            # A known parent can be absent from today's API response. Preserve
-            # that evidence instead of assigning its target to another location.
-            parent = devices.async_get(legacy_device.via_device_id)
-            if location_id is None and parent is not None and parent.model == "Haven Controller/Location":
-                parent_ids = set()
-                for value in _haven_identifiers(parent):
-                    if value.isascii() and value.isdecimal() and int(value) > 0:
-                        parent_ids.add(int(value))
-                    for coordinator in coordinators:
-                        prefix = f"haven:{coordinator.account_id}:location:"
-                        suffix = value.removeprefix(prefix)
-                        if value.startswith(prefix) and suffix.isascii() and suffix.isdecimal() and int(suffix) > 0:
-                            parent_ids.add(int(suffix))
-                if len(parent_ids) == 1:
-                    location_id = parent_ids.pop()
         if kind is None or location_id is None or not _exclusively_owned(legacy_device, entry.entry_id):
             if entity.entity_id not in warned:
                 _LOGGER.warning(

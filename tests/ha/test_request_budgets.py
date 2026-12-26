@@ -112,11 +112,11 @@ def budget_transport(monkeypatch, haven_api, custom_integration_and_no_http):
         if path.startswith("/Commands/") and transport.command_status is not None:
             return response(transport.command_status, {}, url, retry_after=transport.command_retry_after)
         data = haven_api.make_request(method, path, **kwargs)
-        if (
-            transport.use_summary == "mismatch"
-            and path.startswith("/Location/InformationSummaryWithAllZonesGroup/")
-        ):
-            data["zones"] = []
+        if path.startswith("/Location/InformationSummaryWithAllZonesGroup/"):
+            if transport.use_summary == "mismatch":
+                data["zones"] = []
+            elif transport.use_summary == "failure":
+                data["success"] = False
         if path.startswith("/Commands/"):
             # The provider may apply a command before its reply is decoded.
             return response(
@@ -235,12 +235,16 @@ async def test_rate_limited_ha_command_waits_for_fresh_poll_without_replay(
     hass, real_loaded_entry, budget_transport, gate_clock
 ):
     """Drive the actual HA service and rescheduled coordinator offline."""
+    from custom_components.haven.diagnostics import async_get_config_entry_diagnostics
+
     context = real_loaded_entry
     entity_id = entity_for(hass)
     coordinator = hass.data["haven"][context.entry.entry_id]["coordinators"][0]
     start = len(budget_transport.calls)
     budget_transport.command_retry_after = None
     await throttle_command(hass, context, budget_transport, 429, expected_delay=900)
+    initial = await async_get_config_entry_diagnostics(hass, context.entry)
+    assert initial["last_error"]["source"] == "command"
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
             "light", "turn_off", {"entity_id": entity_id}, blocking=True
@@ -255,6 +259,9 @@ async def test_rate_limited_ha_command_waits_for_fresh_poll_without_replay(
     assert len(budget_transport.calls) == start + 1
     assert hass.states.get(entity_id).state == "unavailable"
     assert coordinator.update_interval == timedelta(seconds=894)
+    # Neither the blocked Off nor the blocked readback received a new HTTP error.
+    blocked = await async_get_config_entry_diagnostics(hass, context.entry)
+    assert blocked["last_error"] == initial["last_error"]
 
     budget_transport.command_status = None
     gate_clock.wall += 895
@@ -268,6 +275,44 @@ async def test_rate_limited_ha_command_waits_for_fresh_poll_without_replay(
     ]
     assert hass.states.get(entity_id).state == "off"
     assert coordinator.update_interval == timedelta(minutes=5)
+
+
+@pytest.mark.parametrize("pending_readback", [False, True])
+async def test_command_429_recovers_without_polling(
+    hass, real_loaded_entry, budget_transport, gate_clock, pending_readback
+):
+    """A locally blocked read cannot strand a light when HA never polls again."""
+    entry = real_loaded_entry.entry
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await async_drain_scheduled_work(hass)
+    entity_id = entity_for(hass)
+    coordinator = hass.data["haven"][entry.entry_id]["coordinators"][0]
+    last_read = coordinator.last_inventory_success
+    if pending_readback:
+        await hass.services.async_call("light", "turn_off", {"entity_id": entity_id}, blocking=True)
+
+    start = len(budget_transport.calls)
+    budget_transport.command_retry_after = None
+    await throttle_command(hass, real_loaded_entry, budget_transport, 429, expected_delay=900)
+    budget_transport.command_status = None
+    await async_drain_scheduled_work(hass)
+    now = dt_util.utcnow()
+    wall, monotonic = gate_clock.wall, gate_clock.monotonic
+    for elapsed in (6, 901):  # After the readback window, then after the cooldown.
+        gate_clock.wall = wall + elapsed
+        gate_clock.monotonic = monotonic + elapsed
+        async_fire_time_changed(hass, now + timedelta(seconds=elapsed))
+        await async_drain_scheduled_work(hass)
+        assert len(budget_transport.calls) == start + 1
+        assert hass.states.get(entity_id).state == "off"
+        assert coordinator.last_inventory_success == last_read
+
+    await hass.services.async_call("light", "turn_on", {"entity_id": entity_id}, blocking=True)
+    assert hass.states.get(entity_id).state == "on"
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("POST", "/Commands/On"), ("POST", "/Commands/On"),
+    ]
 
 
 async def throttle_command(hass, context, transport, status, *, expected_delay=3600):
@@ -319,6 +364,7 @@ async def test_active_budget_survives_real_entry_reload_without_http(
     assert diagnostics["in_cooldown"] is True
     assert diagnostics["cooldown_http_status"] == status
     assert diagnostics["last_successful_inventory_read"] is None
+    assert diagnostics["last_error"] is None
     assert len(budget_transport.calls) == before
     replacement = real_clients.clients[-1]
     assert replacement is not context.client
@@ -810,6 +856,38 @@ async def test_real_ha_verifies_inventory_then_reconciles_with_one_request(
     ]
     assert hass.states.get(entity_id).state == "off"
 
+
+@pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
+async def test_verified_summary_failure_keeps_normal_cadence_and_recovers(
+    hass, real_loaded_entry, budget_transport, haven_api
+):
+    """An explicit failure must not trigger extra legacy reads or faster retries."""
+    from custom_components.haven.havenlighting.summary_inventory import SUMMARY_ENDPOINT
+
+    entry = real_loaded_entry.entry
+    coordinator = hass.data["haven"][entry.entry_id]["coordinators"][0]
+    entity_id = entity_for(hass)
+    inventory = f"{SUMMARY_ENDPOINT}/{LOCATION_ID}"
+    start = len(budget_transport.calls)
+    haven_api.zones[0]["isOn"] = True
+    budget_transport.use_summary = "failure"
+    for attempt in (1, 2):
+        await coordinator.async_refresh()
+        assert not coordinator.last_update_success
+        assert coordinator.last_diagnostic_error["category"] == "api_error"
+        assert coordinator.update_interval == timedelta(minutes=5)
+        assert len(budget_transport.calls) == start + attempt
+        assert hass.states.get(entity_id).state == "unavailable"
+
+    budget_transport.use_summary = True
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert hass.states.get(entity_id).state == "on"
+    assert [(method, path) for _, method, path in budget_transport.calls[start:]] == [
+        ("GET", inventory)
+    ] * 3
+
+
 @pytest.mark.parametrize("real_loaded_entry", [True], indirect=True)
 async def test_real_ha_summary_propagates_read_only_native_pattern_rate(
     hass, real_loaded_entry, budget_transport, haven_api
@@ -958,3 +1036,69 @@ async def test_command_readback_reanchors_ordinary_poll_but_failure_and_status_r
     assert len(calls()) == 4
     await advance(10)
     assert calls()[4:] == [("GET", inventory)]
+
+
+async def test_disable_during_setup_retry_releases_session_and_owner(
+    hass, entry, gate_clock, real_clients, budget_transport, haven_api
+):
+    from custom_components.haven.runtime import async_get_account_store
+    from custom_components.haven.havenlighting.exceptions import ApiError
+
+    accounts = await async_get_account_store(hass)
+    gate = await accounts.async_get_gate(entry.data["email"])
+    gate.min_request_interval = 0
+    haven_api.error = ApiError("Inventory request failed", code=500)
+    try:
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await async_drain_scheduled_work(hass)
+        assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+        retained = real_clients.clients[0]
+        assert retained.is_authenticated
+        assert await hass.config_entries.async_set_disabled_by(
+            entry.entry_id, config_entries.ConfigEntryDisabler.USER
+        )
+        await async_drain_scheduled_work(hass)
+        assert retained.closed
+        assert entry.entry_id not in hass.data["haven"]
+        assert accounts.claim_account(entry.data["email"], "replacement")
+        accounts.release_account(entry.data["email"], "replacement")
+
+        haven_api.error = None
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "password": "updated-dummy"}
+        )
+        assert await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+        await async_drain_scheduled_work(hass)
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert real_clients.clients[-1] is not retained
+        assert budget_transport.login_calls[-1][1]["Password"] == "updated-dummy"
+    finally:
+        await hass.config_entries.async_remove(entry.entry_id)
+        await async_drain_scheduled_work(hass)
+
+
+async def test_interrupted_readback_with_real_client_can_still_turn_off(
+    hass, real_loaded_entry, budget_transport, monkeypatch
+):
+    entry = real_loaded_entry.entry
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await async_drain_scheduled_work(hass)
+    coordinator = hass.data["haven"][entry.entry_id]["coordinators"][0]
+    previous = coordinator.last_inventory_success
+    light = entity_for(hass)
+    await hass.services.async_call("light", "turn_on", {"entity_id": light}, blocking=True)
+
+    def disconnected(*args, **kwargs):
+        raise requests.ConnectionError("Simulated interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(requests.sessions.Session, "request", disconnected)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+        await async_drain_scheduled_work(hass)
+    assert coordinator.last_diagnostic_error["category"] == "transport_error"
+    assert coordinator.last_inventory_success == previous
+    assert hass.states.get(light).state == "on"
+    await hass.services.async_call("light", "turn_off", {"entity_id": light}, blocking=True)
+    assert budget_transport.calls[-1][2] == "/Commands/Off"
+    assert hass.states.get(light).state == "off"

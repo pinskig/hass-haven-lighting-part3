@@ -14,7 +14,7 @@ import uuid
 import requests
 
 from .config import ApiConfig
-from .exceptions import AuthenticationError, ApiError
+from .exceptions import ApiError, AuthenticationError, TransportError
 from .request_context import get_request_trace
 from .request_gate import RequestGate
 from .summary_inventory import SUMMARY_ENDPOINT
@@ -128,15 +128,18 @@ class Credentials:
     @staticmethod
     def _parse_retry_after(value: str | None) -> int | None:
         """Accept delay seconds or an HTTP date without rounding down."""
-        if not value:
+        if not isinstance(value, str) or not value:
             return None
-        try:
-            seconds = float(value)
-            if math.isfinite(seconds):
-                return max(0, math.ceil(seconds))
-            return None
-        except (TypeError, ValueError):
-            pass
+        # Also accept plain fractions for compatibility. Avoid float rounding
+        # and exponent notation when calculating a persisted deadline.
+        value = value.strip()
+        if match := re.fullmatch(r"([0-9]+)(?:\.([0-9]+))?", value):
+            seconds, fraction = match.groups(default="")
+            digits = seconds.lstrip("0") or "0"
+            limit = int(RequestGate.MAX_RETRY_AT)
+            if len(digits) > len(str(limit)):
+                return limit
+            return min(limit, int(digits) + (1 if fraction.strip("0") else 0))
         try:
             deadline = parsedate_to_datetime(value)
             if deadline.tzinfo is None:
@@ -194,6 +197,8 @@ class Credentials:
         """Validate all fields before replacing working credentials."""
         if not isinstance(data, dict):
             raise ApiError("Invalid authentication response: expected an object")
+        if data.get("success") is False:
+            raise ApiError("Haven reported an unsuccessful authentication response")
         token = data.get("token")
         user_id = data.get("id")
         # Only visible ASCII is safe in the bearer token sent in HTTP headers.
@@ -209,9 +214,11 @@ class Credentials:
         if isinstance(user_id, str):
             user_id = user_id.strip()
 
-        # A 401 retry must still target the account that issued the request.
-        if is_refresh and str(user_id) != self.account_id:
-            raise AuthenticationError("Haven token refresh returned a different account")
+        # Cached locations and retained Light objects share this session.
+        if self.account_id is not None and str(user_id) != self.account_id:
+            if is_refresh:
+                raise AuthenticationError("Haven token refresh returned a different account")
+            raise AuthenticationError("Use a new Haven client to sign in to another account")
 
         previous_refresh = self._refresh_token if is_refresh else None
         refresh_token = data.get("refreshToken", previous_refresh)
@@ -304,10 +311,14 @@ class Credentials:
             kwargs["headers"] = headers
             # Never let a redirect forward a login body or bypass our gate.
             kwargs["allow_redirects"] = False
-            kwargs["stream"] = False
+            # A truncated body must not hide a 429/503 or its Retry-After.
+            # Receive headers first and leave these two bodies unread, even
+            # for debug logging. The outer finally closes every response.
+            kwargs["stream"] = True
 
             self._gate.before_request()
             response = None
+            response_bytes: int | str = "unavailable"
             try:
                 # Count transport attempts, not local cooldown rejections. A
                 # connection failure does not prove the request reached Haven.
@@ -316,6 +327,8 @@ class Credentials:
                     response = self._session.request(
                         method, f"{base_url}{path}", timeout=request_timeout, **kwargs
                     )
+                    if response.status_code not in (429, 503):
+                        response_bytes = len(response.content)
                 finally:
                     log_method = method.upper() if isinstance(method, str) else "OTHER"
                     if log_method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
@@ -328,7 +341,7 @@ class Credentials:
                         response.status_code if response is not None else "request_failed",
                         time.monotonic() - started,
                         INTEGRATION_VERSION,
-                        len(response.content) if response is not None else "unavailable",
+                        response_bytes,
                         get_request_trace(),
                     )
                 status = response.status_code
@@ -384,7 +397,13 @@ class Credentials:
                 # Requests exceptions can include entire headers or URLs, even
                 # in the chained traceback of an otherwise sanitized error.
                 detail = f"HTTP {status}" if status is not None else type(error).__name__
-                raise ApiError(
+                transfer_errors = (
+                    requests.Timeout, requests.ConnectionError,
+                    requests.exceptions.ChunkedEncodingError,
+                    requests.exceptions.ContentDecodingError,
+                )
+                error_type = TransportError if isinstance(error, transfer_errors) else ApiError
+                raise error_type(
                     f"Haven request failed for {_request_endpoint_family(path)} ({detail})",
                     code=status,
                 ) from None
